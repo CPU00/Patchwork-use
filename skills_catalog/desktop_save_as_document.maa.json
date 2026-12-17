@@ -1,0 +1,117 @@
+{
+  "trigger_save_dialog": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "key_chord",
+    "custom_action_param": {
+      "keys": [
+        "ctrl",
+        "s"
+      ]
+    },
+    "wait_freezes": {
+      "time": 250
+    },
+    "next": [
+      "fill_output_path"
+    ],
+    "interrupt": [
+      "dismiss_unsaved_warning"
+    ],
+    "timeout": 3000
+  },
+  "fill_output_path": {
+    "recognition": "Or",
+    "any_of": [
+      {
+        "recognition": "Custom",
+        "custom_recognition": "uia",
+        "custom_recognition_param": {
+          "name": "File name:",
+          "control_type": "Edit",
+          "automation_id": "1001"
+        }
+      },
+      {
+        "recognition": "TemplateMatch",
+        "template": [
+          "templates/save_as_filename_edit.png"
+        ],
+        "threshold": 0.82
+      },
+      {
+        "recognition": "OCR",
+        "expected": [
+          "File name:",
+          "Filename"
+        ]
+      },
+      {
+        "recognition": "Custom",
+        "custom_recognition": "PatchworkGrounding",
+        "custom_recognition_param": {
+          "description": "File name text input box inside the Save As dialog",
+          "x_norm": 420,
+          "y_norm": 780
+        }
+      }
+    ],
+    "action": "InputText",
+    "input_text": "${output_path}",
+    "wait_freezes": {
+      "time": 150
+    },
+    "next": [
+      "confirm_save_button"
+    ],
+    "interrupt": [
+      "dismiss_overwrite_prompt"
+    ],
+    "timeout": 5000
+  },
+  "confirm_save_button": {
+    "recognition": "Or",
+    "any_of": [
+      {
+        "recognition": "Custom",
+        "custom_recognition": "uia",
+        "custom_recognition_param": {
+          "name": "Save",
+          "control_type": "Button",
+          "automation_id": "1"
+        }
+      },
+      {
+        "recognition": "TemplateMatch",
+        "template": [
+          "templates/save_as_confirm_btn.png"
+        ],
+        "threshold": 0.85
+      },
+      {
+        "recognition": "OCR",
+        "expected": [
+          "Save",
+          "Export"
+        ]
+      },
+      {
+        "recognition": "Custom",
+        "custom_recognition": "PatchworkGrounding",
+        "custom_recognition_param": {
+          "description": "Save confirmation button at bottom-right of Save As dialog",
+          "x_norm": 780,
+          "y_norm": 880
+        }
+      }
+    ],
+    "action": "Click",
+    "wait_freezes": {
+      "time": 300
+    },
+    "interrupt": [
+      "confirm_overwrite_dialog"
+    ],
+    "timeout": 5000
+  }
+}

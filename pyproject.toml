@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "patchwork-use"
-version = "0.1.1"
+version = "0.1.2"
 description = "Multi-model computer-use orchestration framework with 4-state arbitration, grounded UI control, and self-healing incident bundles."
 readme = "README.md"
 license = { file = "LICENSE" }

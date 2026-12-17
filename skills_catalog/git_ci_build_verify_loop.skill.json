@@ -1,0 +1,204 @@
+{
+  "skill_id": "git_ci_build_verify_loop",
+  "name": "Code-Build-UI-Verify Loop",
+  "version": 1,
+  "description": "End-to-end Code-Build-UI-Verify loop: execute build/test via terminal.run, verify process_exit_zero, focus target UI, run UI smoke check, and emit incident bundle + delegate to coding agent on failure.",
+  "app_scope": "hybrid",
+  "status": "verified",
+  "parameters": [
+    {
+      "name": "build_command",
+      "param_type": "string",
+      "required": false,
+      "default": "pytest -q",
+      "description": "Build or test command executed via terminal.run."
+    },
+    {
+      "name": "window_title",
+      "param_type": "string",
+      "required": true,
+      "default": "Target App",
+      "description": "Window title substring for the target application UI smoke verification."
+    },
+    {
+      "name": "report_path",
+      "param_type": "string",
+      "required": true,
+      "default": null,
+      "description": "Path to JSON smoke verification report produced by the verify loop."
+    }
+  ],
+  "preconditions": [
+    {
+      "kind": "process_exit_zero",
+      "params": {
+        "exit_code": 0
+      }
+    }
+  ],
+  "steps": [
+    {
+      "step_id": "run_build_and_tests",
+      "action": "terminal.run",
+      "target": null,
+      "params": {
+        "command": "${build_command}",
+        "fail_fast": true
+      },
+      "wait_freeze_ms": 0,
+      "timeout_ms": 60000,
+      "interrupt_handlers": [
+        "emit_incident_and_delegate"
+      ]
+    },
+    {
+      "step_id": "focus_target_ui",
+      "action": "focus_window",
+      "target": {
+        "target_id": "ci_target_window",
+        "description": "Target application window under UI smoke verification",
+        "resolvers": [
+          {
+            "type": "uia",
+            "params": {
+              "name": "${window_title}",
+              "control_type": "Window"
+            }
+          },
+          {
+            "type": "template",
+            "params": {
+              "template_path": "templates/ci_target_window.png",
+              "threshold": 0.82
+            }
+          },
+          {
+            "type": "ocr",
+            "params": {
+              "expected": [
+                "${window_title}"
+              ]
+            }
+          },
+          {
+            "type": "vision_grounding",
+            "params": {
+              "description": "Application window matching ${window_title}",
+              "x_norm": 500,
+              "y_norm": 50
+            }
+          }
+        ]
+      },
+      "params": {
+        "window_title": "${window_title}"
+      },
+      "wait_freeze_ms": 400,
+      "timeout_ms": 10000,
+      "interrupt_handlers": [
+        "dismiss_crash_dialog",
+        "emit_incident_and_delegate"
+      ]
+    },
+    {
+      "step_id": "run_ui_smoke_check",
+      "action": "click",
+      "target": {
+        "target_id": "smoke_verify_trigger",
+        "description": "UI smoke test trigger button or status panel action",
+        "resolvers": [
+          {
+            "type": "uia",
+            "params": {
+              "name": "Verify",
+              "control_type": "Button",
+              "automation_id": "btn_verify"
+            }
+          },
+          {
+            "type": "dom",
+            "params": {
+              "selector": "button[data-testid='smoke-verify']"
+            }
+          },
+          {
+            "type": "template",
+            "params": {
+              "template_path": "templates/ci_smoke_verify_btn.png",
+              "threshold": 0.84
+            }
+          },
+          {
+            "type": "ocr",
+            "params": {
+              "expected": [
+                "Verify",
+                "Run Check",
+                "Status"
+              ]
+            }
+          },
+          {
+            "type": "vision_grounding",
+            "params": {
+              "description": "Verify button in the target application toolbar",
+              "x_norm": 740,
+              "y_norm": 140
+            }
+          }
+        ]
+      },
+      "params": {
+        "report_path": "${report_path}",
+        "on_failure": "emit_incident_bundle_and_delegate"
+      },
+      "wait_freeze_ms": 300,
+      "timeout_ms": 10000,
+      "interrupt_handlers": [
+        "emit_incident_and_delegate"
+      ]
+    }
+  ],
+  "postconditions": [
+    {
+      "kind": "process_exit_zero",
+      "params": {
+        "exit_code": 0
+      }
+    },
+    {
+      "kind": "window_title_contains",
+      "params": {
+        "substring": "${window_title}"
+      }
+    },
+    {
+      "kind": "json_valid",
+      "params": {
+        "path": "${report_path}",
+        "required_keys": [
+          "ok",
+          "build_passed",
+          "ui_smoke_passed"
+        ]
+      }
+    }
+  ],
+  "stats": {
+    "runs": 3,
+    "successes": 3,
+    "failures": 0,
+    "consecutive_failures": 0,
+    "avg_latency_ms": 22.0,
+    "cloud_calls_saved": 9,
+    "last_verified_ms": 1735689600000
+  },
+  "tags": [
+    "ci",
+    "build",
+    "terminal",
+    "ui-smoke",
+    "verify",
+    "delegation"
+  ]
+}

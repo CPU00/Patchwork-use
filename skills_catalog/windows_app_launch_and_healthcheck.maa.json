@@ -1,0 +1,105 @@
+{
+  "focus_target_window": {
+    "recognition": "Or",
+    "any_of": [
+      {
+        "recognition": "Custom",
+        "custom_recognition": "uia",
+        "custom_recognition_param": {
+          "name": "Local Dev App",
+          "control_type": "Window"
+        }
+      },
+      {
+        "recognition": "TemplateMatch",
+        "template": [
+          "templates/app_titlebar_icon.png"
+        ],
+        "threshold": 0.82
+      },
+      {
+        "recognition": "OCR",
+        "expected": [
+          "Local Dev App"
+        ]
+      },
+      {
+        "recognition": "Custom",
+        "custom_recognition": "PatchworkGrounding",
+        "custom_recognition_param": {
+          "description": "Main application window titlebar matching Local Dev App",
+          "x_norm": 500,
+          "y_norm": 40
+        }
+      }
+    ],
+    "action": "Custom",
+    "custom_action": "focus_window",
+    "custom_action_param": {
+      "window_title": "Local Dev App",
+      "launch_command": ""
+    },
+    "wait_freezes": {
+      "time": 600
+    },
+    "next": [
+      "verify_ui_ready"
+    ],
+    "interrupt": [
+      "dismiss_update_modal",
+      "dismiss_consent_modal"
+    ],
+    "timeout": 10000
+  },
+  "verify_ui_ready": {
+    "recognition": "Or",
+    "any_of": [
+      {
+        "recognition": "Custom",
+        "custom_recognition": "uia",
+        "custom_recognition_param": {
+          "name": "Ready",
+          "control_type": "Text",
+          "automation_id": "status_ready"
+        }
+      },
+      {
+        "recognition": "TemplateMatch",
+        "template": [
+          "templates/app_ready_badge.png"
+        ],
+        "threshold": 0.82
+      },
+      {
+        "recognition": "OCR",
+        "expected": [
+          "Ready",
+          "Connected",
+          "Healthy"
+        ]
+      },
+      {
+        "recognition": "Custom",
+        "custom_recognition": "PatchworkGrounding",
+        "custom_recognition_param": {
+          "description": "Ready status indicator badge in the application header",
+          "x_norm": 160,
+          "y_norm": 90
+        }
+      }
+    ],
+    "action": "Custom",
+    "custom_action": "wait_ready",
+    "custom_action_param": {
+      "window_title": "Local Dev App"
+    },
+    "wait_freezes": {
+      "time": 300
+    },
+    "interrupt": [
+      "dismiss_update_modal",
+      "dismiss_consent_modal"
+    ],
+    "timeout": 8000
+  }
+}

@@ -16,15 +16,17 @@ This skill defines the standard operating procedure (SOP) for AI agents using **
    - All 4 cloud layers (`gemini-decision-2`, `gemini-4-live`, `gemini-embedding-2`, `gemini-robotics-er-2-preview`) must route Free-first → Paid fallback on `429`/quota exhaustion and log `tier_used` + `fallback_reason`.
    - Keep `CostGuard` active (`$2.00/session`, `$10.00/day` default caps).
 
-2. **Deterministic-First / Zero-Grounding Discipline**
+2. **Deterministic-First / Capability-Tier Discipline (`P0 → P6`)**
    - `gemini-robotics-er-2-preview` Free tier is strictly limited (**20 RPD**).
-   - **Never burn spatial grounding calls** on keyboard shortcuts (`Esc`, `Tab`, `Enter`, `Ctrl+S`, app hotkeys), fixed/calibrated coordinates, DOM selectors (Playwright), or accessibility tree elements (UIA/ADB).
-   - Execute deterministic steps via `SkillAdapter` (`Win32DesktopAdapter`, Playwright, ADB, `HttpRpcAdapter`) first; reserve Layer 4 strictly for novel, dynamic, or uncalibrated UI targets (or route to an OpenAI-compatible local VLM via `llama-server`).
+   - **Never burn spatial grounding calls** on tasks solvable at lower tiers: prefer `P0 API/CLI` (`CliCapabilityAdapter`) → `P1 Browser` (`PlaywrightAdapter`) → `P2 UIA` (`DesktopUiaCapabilityAdapter`) → `P3 Verified Skill` ([`skills_catalog/`](../skills_catalog/README.md) / `SkillExecutor`) → `P4 CV/OCR` before falling back to `P5 VLM` or `P6 SendInput`.
+   - Route all actions through `ActionGateway` with an active `ControlLease` and verified `WorldStateStore` window focus.
 
-3. **Safety Defaults**
+3. **Safety Defaults & Durable Execution**
    - Start new workflows with `dry_run_input=True` and run `patchwork-use dry-run` / `patchwork-use selftest` before enabling live OS input.
-   - Always keep `InputMutex` and `KillSwitchMonitor` (`Esc×2` / physical mouse movement) enabled during live runs.
+   - Always keep `ActionGateway`, `InputMutex`, `InterruptionController` (`stop_speaking`/`stop_thinking`/`stop_acting`), and `KillSwitchMonitor` (`Esc×2` / physical mouse movement) enabled during live runs.
+   - For multi-step unattended jobs, use `TaskEngine` + SQLite WAL `EventStore` with `external_write` reconcilers so crash-resume never silently double-executes side effects.
    - Open target SQLite databases strictly read-only (`?mode=ro` via `ReadOnlySqliteObserver`).
+   - External coding agents should connect via the 10-tool stdio MCP server (`patchwork-use mcp`) or JSON CLI (`patchwork-use task|skill|incident ...`) rather than invoking raw input drivers directly.
 
 ---
 
@@ -62,14 +64,16 @@ This skill defines the standard operating procedure (SOP) for AI agents using **
 | Adapter reports `ok=True`, but expected DB/state delta is `0` and no confirmation event occurred | **False Pass** | Treat as unverified; tighten post-condition assertions using Signal 3 & Signal 4. |
 | Backend 5xx / protocol error, unhandled client exception, infinite spinner, or state rollback after reload | **Real Application / Backend Bug** | Write a failing offline regression test first → apply minimal fix → verify offline tests pass → retest live. |
 
-### Step 3 — Stuck-Loop Recovery
-- **Automatic Triggers**:
+### Step 3 — Stuck-Loop Recovery & Skill Distillation
+- **Automatic Triggers (`MultiSignalStuckDetector` + Layer 3)**:
   - Layer 3 reports `cosine >= 0.96` between consecutive video clips.
-  - Layer 5 detects 5 consecutive clicks within a 30 px radius while frame `MAD < 2.0`.
+  - `MultiSignalStuckDetector` fuses 5 signals (visual stagnation, repeated actions, failure streaks, oscillation, timeout/no-progress) to classify stuck states before token budgets burn out.
 - **Recovery Protocol**:
-  1. Freeze synthetic input and transition to `MODE_LIVE` (if recoverable via alternate navigation) or `MODE_REPAIR` (if blocked by a defect).
-  2. Emit `patchwork.incident_bundle/v2` before attempting any code fix.
+  1. Freeze synthetic input via `InterruptionController.stop_acting()` and transition to `MODE_LIVE` (if recoverable via alternate navigation) or `MODE_REPAIR` (if blocked by a defect).
+  2. Emit `patchwork.incident_bundle/v2` (and inspect via `patchwork-use incident inspect` or MCP `incident.*` tools) before attempting any code fix.
   3. **2-Attempt Cap**: Never loop infinitely on the same failing step. If 2 targeted repair-and-retest cycles fail on the same step, halt and escalate to the operator with the incident bundle.
+- **Post-Success Distillation**:
+  - After a novel exploratory workflow succeeds, compile the recorded trajectory into a `VerifiedSkill` (`SkillCompiler` + `OutcomeVerifier`) so future runs replay at `$0` with single-step drift self-healing and optional MaaFramework `.maa.json` export.
 
 ---
 

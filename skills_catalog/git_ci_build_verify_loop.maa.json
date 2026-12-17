@@ -1,0 +1,122 @@
+{
+  "run_build_and_tests": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "terminal.run",
+    "custom_action_param": {
+      "command": "pytest -q",
+      "fail_fast": true
+    },
+    "next": [
+      "focus_target_ui"
+    ],
+    "interrupt": [
+      "emit_incident_and_delegate"
+    ],
+    "timeout": 60000
+  },
+  "focus_target_ui": {
+    "recognition": "Or",
+    "any_of": [
+      {
+        "recognition": "Custom",
+        "custom_recognition": "uia",
+        "custom_recognition_param": {
+          "name": "Target App",
+          "control_type": "Window"
+        }
+      },
+      {
+        "recognition": "TemplateMatch",
+        "template": [
+          "templates/ci_target_window.png"
+        ],
+        "threshold": 0.82
+      },
+      {
+        "recognition": "OCR",
+        "expected": [
+          "Target App"
+        ]
+      },
+      {
+        "recognition": "Custom",
+        "custom_recognition": "PatchworkGrounding",
+        "custom_recognition_param": {
+          "description": "Application window matching Target App",
+          "x_norm": 500,
+          "y_norm": 50
+        }
+      }
+    ],
+    "action": "Custom",
+    "custom_action": "focus_window",
+    "custom_action_param": {
+      "window_title": "Target App"
+    },
+    "wait_freezes": {
+      "time": 400
+    },
+    "next": [
+      "run_ui_smoke_check"
+    ],
+    "interrupt": [
+      "dismiss_crash_dialog",
+      "emit_incident_and_delegate"
+    ],
+    "timeout": 10000
+  },
+  "run_ui_smoke_check": {
+    "recognition": "Or",
+    "any_of": [
+      {
+        "recognition": "Custom",
+        "custom_recognition": "uia",
+        "custom_recognition_param": {
+          "name": "Verify",
+          "control_type": "Button",
+          "automation_id": "btn_verify"
+        }
+      },
+      {
+        "recognition": "Custom",
+        "custom_recognition": "dom",
+        "custom_recognition_param": {
+          "selector": "button[data-testid='smoke-verify']"
+        }
+      },
+      {
+        "recognition": "TemplateMatch",
+        "template": [
+          "templates/ci_smoke_verify_btn.png"
+        ],
+        "threshold": 0.84
+      },
+      {
+        "recognition": "OCR",
+        "expected": [
+          "Verify",
+          "Run Check",
+          "Status"
+        ]
+      },
+      {
+        "recognition": "Custom",
+        "custom_recognition": "PatchworkGrounding",
+        "custom_recognition_param": {
+          "description": "Verify button in the target application toolbar",
+          "x_norm": 740,
+          "y_norm": 140
+        }
+      }
+    ],
+    "action": "Click",
+    "wait_freezes": {
+      "time": 300
+    },
+    "interrupt": [
+      "emit_incident_and_delegate"
+    ],
+    "timeout": 10000
+  }
+}

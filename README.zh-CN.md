@@ -103,15 +103,24 @@ flowchart LR
 
 ---
 
-## 已交付的 Layer-5 执行织网（Actuation Fabric · `v0.1.0`）
+## `v0.1.2` 沙漏型 Computer-Use 运行时
 
-除 4 层云端大脑外，`v0.1.0` 已完整交付可组合的 **Layer-5 执行织网**（[RFC-001](docs/RFC-001-ACTUATION-FABRIC.md)），全程零强制重依赖：
+在 4 层异构云端大脑与 `v0.1.0` Layer-5 执行织网（[RFC-001](docs/RFC-001-ACTUATION-FABRIC.md)）之上，**`v0.1.2`** 将 Patchwork-Use 全面升级为可持久化、供应商无关的 **沙漏型 Computer-Use 运行时（Hourglass Computer-Use Runtime）**：
 
-- **六空间几何引擎（`core/coords.py`）与 7 级 `AutoCoordinateResolver`（`core/grounding.py`）**：强类型覆盖 `VirtualDesktopPx`（支持负坐标多屏虚拟桌面）、`MonitorLocalPx`（DPI 感知）、`WindowClientPx`、`ContentViewportPx`（自动去黑边）、`Normalized1000` 与 `RelativeAnchor`；7 级级联定位（`anchor_cache → uia → template → ocr → som → robotics_er2（含由粗到精 ROI 放大）→ deixis / direct`）。
-- **技能蒸馏编译器（`core/distiller.py`）**：将经过验证的 VLM 点击自动蒸馏为持久化的 64 位 dHash + 纯 NumPy FFT NCC 本地锚点（`LearnedAnchorCache`），后续命中降至 **`$0`、`<5 ms`**，并支持连续漂移自动失效与一键导出 MaaFramework / Patchwork 宏节点。
-- **现代 Win32 `SendInput` 硬件抽象层（`adapters/input_win32.py`）**：支持负坐标多屏 `MOUSEEVENTF_VIRTUALDESK` 归一化、硬件扫描码、免疫输入法的 UTF-16 `KEYEVENTF_UNICODE` 文本输入、`finally` 保障释放的组合键、三次贝塞尔曲线拖拽、UIPI 权限兼容检测及 Tier S3 后台 `PostMessageW`/`SendMessageW` 点击。
-- **双向 `MaaFramework` 桥接（`adapters/maa_bridge.py`）**：零硬依赖双向互通——`Patchwork → MaaFramework`（`MaaFrameworkAdapter` 统一驱动 Win32/ADB/Browser/Linux/Gamepad/PlayCover）与 `MaaFramework → Patchwork`（`PatchworkGroundingRecognition`、`PatchworkDecisionRecognition`、`PatchworkLiveEscapeAction`），并内置双向 `PipelineSchemaConverter`（Patchwork 宏 ⇄ MaaFramework Pipeline v2）。
-- **零依赖 `MacroGraph` 引擎（`macros/`）与 Tier S1 `PlaywrightAdapter`（`adapters/playwright_adapter.py`）**：声明式 DAG 执行器（`MacroGraph` / `MacroRunner` / `MacroSkillAdapter`），原生支持 `interrupt` 弹窗抢占、`WaitFreezeSpec` 画面稳定屏障以及模板/特征/颜色/OCR/UIA/VLM 识别器，并可通过可选 Playwright/CDP 进行浏览器语义 DOM 与 SoM 操控。
+- **统一窄腰（`core/gateway.py`）**：所有执行动作（`SkillAdapter`、`MacroRunner`、`PlaywrightAdapter`、`gemini-4-live`、CLI 与 MCP）统一收敛至 `ActionGateway` + `ControlLease` + `WorldStateStore`，彻底消除双执行通路，并强制 7 道安全门禁（前台窗口陈旧检测、超时截止、租约吊销、线程取消、模式锁、干跑保护与预算熔断）。
+- **持久化运行时、统一预算与 MCP（`runtime/`、`agents/`、`cli.py`）**：
+  - SQLite WAL `EventStore` + `TaskEngine`（`Mission → Task → Step → Attempt`），支持崩溃恢复时的 `external_write` 对账（reconciliation），防止副作用步骤静默重复执行。
+  - 统一 `BudgetController` 协调全系统 Free/Paid 配额与美元熔断。
+  - **10 工具 stdio JSON-RPC 2.0 `PatchworkMcpServer`**（`patchwork-use mcp`）+ `CodingAgentDelegate` + 机器可读 JSON CLI（`patchwork-use task|skill|incident ...`），让外部 Coding Agent 安全地观察、执行、运行技能并排障。
+- **可验证技能编译器、4 层记忆与内置 [`skills_catalog/`](skills_catalog/README.md)（`skills/`、`memory/`）**：
+  - 两阶段技能蒸馏（`Explore → Candidate → OutcomeVerifier → Verified → $0 Replay → Single-Step Drift Self-Healing`），原生双向导出 MaaFramework Pipeline v2。
+  - 4 层 `MemoryManager`（Working + Episodic + Semantic FTS5 + Procedural）配合 5 信号 `MultiSignalStuckDetector`。
+  - 内置 **4 个开箱即用的蒸馏技能**（[`skills_catalog/`](skills_catalog/README.md)：`desktop_save_as_document`、`browser_web_form_and_export`、`windows_app_launch_and_healthcheck`、`git_ci_build_verify_loop`，均含 `.skill.json` + `.maa.json`）及 **3 个可运行蒸馏示例**（`examples/distill_01..03_*.py`）。
+- **供应商无关路由与实时控制（`providers/`、`perception/`、`capabilities/`）**：
+  - `CapabilityRouter` 统一路由 Gemini Free/Paid、OpenAI 兼容本地/云端接口与 Anthropic，支持 `local_only` 隐私模式、`429` 冷却退避及副作用不可重试保护。
+  - `AdaptiveFrameRouter`（三路扇出 + 环形缓冲 + 突发采样）与三通道 `InterruptionController`（`stop_speaking` / `stop_thinking` / `stop_acting` + `observe`/`coach`/`copilot`/`autopilot`/`teach` 交互模式）。
+  - 优先级排序的 `CapabilityRegistry`（`P0 API/CLI → P1 Browser → P2 UIA → P3 Verified Skill → P4 CV/OCR → P5 VLM → P6 SendInput`），内置 `CliCapabilityAdapter` 与 `DesktopUiaCapabilityAdapter`。
+- **Layer-5 执行织网（`core/coords.py`、`core/grounding.py`、`core/distiller.py`、`adapters/`、`macros/`）**：六空间几何引擎、7 级 `AutoCoordinateResolver`、`LearnedAnchorCache`（`$0` `<5 ms` 本地 FFT NCC 复放）、现代 Win32 `SendInput` HAL、双向 `MaaFramework` 桥接、零依赖 `MacroGraph` 引擎与 `PlaywrightAdapter`。
 
 ---
 
@@ -174,14 +183,19 @@ GEMINI_API_KEY_FREE=your-free-ai-studio-key
 无需任何 API Key、无需触发真实键鼠输入，即可验证安装、仲裁器状态机、安全熔断与自定义适配器：
 
 ```bash
-# 内置离线 CLI 检查
+# 内置离线 CLI 检查与技能目录
 patchwork-use dry-run
 patchwork-use selftest
+patchwork-use skill list
+patchwork-use mcp  # 10 工具 stdio JSON-RPC 2.0 MCP 服务器
 
-# 运行离线示例
+# 运行离线与技能蒸馏示例
 python examples/minimal_dry_run.py
 python examples/custom_adapter_demo.py
 python examples/actuation_fabric_demo.py
+python examples/distill_01_explore_to_verified_skill.py
+python examples/distill_02_web_form_and_csv_export.py
+python examples/distill_03_mcp_agent_skill_workflow.py
 ```
 
 ### 4. 检测云端 API 连通性（Free 层）
@@ -206,10 +220,12 @@ Patchwork-Use 将安全与可审计性内置为默认行为：
 
 ## 文档导航
 
-- [**架构与协议规格（ARCHITECTURE.md）**](docs/ARCHITECTURE.md) — 五层管线、四态仲裁器 FSM、`gemini-4-live` 协议避坑、MAD 帧差分去重、Layer-5 执行织网与 `patchwork.incident_bundle/v2` 结构。
-- [**适配器与遥测插件指南（ADAPTERS.md）**](docs/ADAPTERS.md) — 如何使用与扩展 `Win32SendInputDriver`、`MaaFrameworkAdapter`、`PlaywrightAdapter`、`MacroSkillAdapter`、`HttpRpcAdapter` 与 `TelemetryProvider`。
-- [**RFC-001：执行织网与技能蒸馏**](docs/RFC-001-ACTUATION-FABRIC.md) — Layer-5 执行织网架构规格（已于 `v0.1.0` 完整实现）。
-- [**可复用代理技能（SKILL.md）**](docs/SKILL.md) — 供 AI Coding Agent 直接挂载的 Computer-Use 质检与根因排障标准作业程序（SOP）。
+- [**架构与协议规格（ARCHITECTURE.md）**](docs/ARCHITECTURE.md) — 沙漏型 `ActionGateway` 窄腰、五层管线、持久化 SQLite WAL `TaskEngine`、`CapabilityRouter`、`AdaptiveFrameRouter`、三通道 `InterruptionController`、四态仲裁器 FSM、`gemini-4-live` 协议避坑与 `patchwork.incident_bundle/v2` 结构。
+- [**适配器、能力包与遥测插件指南（ADAPTERS.md）**](docs/ADAPTERS.md) — 优先级 `CapabilityRegistry`（`P0 → P6`）、`CliCapabilityAdapter`、`DesktopUiaCapabilityAdapter`、`Win32SendInputDriver`、`MaaFrameworkAdapter`、`PlaywrightAdapter`、`MacroSkillAdapter`、`HttpRpcAdapter` 与 `TelemetryProvider`。
+- [**内置蒸馏技能目录（skills_catalog/）**](skills_catalog/README.md) — 4 个已验证的参数化技能（`.skill.json` + MaaFramework `.maa.json`）及 CLI / MCP 用法。
+- [**`v0.1.2` 架构评审复盘（REVIEW-RETROSPECTIVE-v0.1.2.md）**](docs/REVIEW-RETROSPECTIVE-v0.1.2.md) — 对照 Astra Low 与 Astra Ultra 双评审意见的逐项诚实核验清单（已交付 / 部分交付 / 主动延后）。
+- [**RFC-001：执行织网与技能蒸馏**](docs/RFC-001-ACTUATION-FABRIC.md) — Layer-5 执行织网架构规格。
+- [**可复用代理技能（SKILL.md）**](docs/SKILL.md) — 供 AI Coding Agent 直接挂载的 Computer-Use 质检、MCP 工作流与根因排障标准作业程序（SOP）。
 - [**开源协议（LICENSE）**](LICENSE) — MIT License。
 
 ---

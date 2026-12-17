@@ -1,0 +1,119 @@
+{
+  "navigate_report_page": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "navigate",
+    "custom_action_param": {
+      "url": "https://reports.example.local/dashboard"
+    },
+    "wait_freezes": {
+      "time": 400
+    },
+    "next": [
+      "fill_query_input"
+    ],
+    "interrupt": [
+      "dismiss_cookie_banner",
+      "dismiss_session_modal"
+    ],
+    "timeout": 10000
+  },
+  "fill_query_input": {
+    "recognition": "Or",
+    "any_of": [
+      {
+        "recognition": "Custom",
+        "custom_recognition": "dom",
+        "custom_recognition_param": {
+          "selector": "input[name='query'], input[data-testid='report-query']"
+        }
+      },
+      {
+        "recognition": "TemplateMatch",
+        "template": [
+          "templates/web_query_input.png"
+        ],
+        "threshold": 0.8
+      },
+      {
+        "recognition": "OCR",
+        "expected": [
+          "Search",
+          "Filter query"
+        ]
+      },
+      {
+        "recognition": "Custom",
+        "custom_recognition": "PatchworkGrounding",
+        "custom_recognition_param": {
+          "description": "Search or filter text input above the report table",
+          "x_norm": 360,
+          "y_norm": 210
+        }
+      }
+    ],
+    "action": "Custom",
+    "custom_action": "fill_selector",
+    "custom_action_param": {
+      "selector": "input[name='query']",
+      "value": "status:active"
+    },
+    "wait_freezes": {
+      "time": 200
+    },
+    "next": [
+      "click_export_csv"
+    ],
+    "interrupt": [
+      "dismiss_cookie_banner"
+    ],
+    "timeout": 5000
+  },
+  "click_export_csv": {
+    "recognition": "Or",
+    "any_of": [
+      {
+        "recognition": "Custom",
+        "custom_recognition": "dom",
+        "custom_recognition_param": {
+          "selector": "button[data-testid='export-csv'], button.export-csv"
+        }
+      },
+      {
+        "recognition": "TemplateMatch",
+        "template": [
+          "templates/web_export_csv_btn.png"
+        ],
+        "threshold": 0.84
+      },
+      {
+        "recognition": "OCR",
+        "expected": [
+          "Export CSV",
+          "Download CSV"
+        ]
+      },
+      {
+        "recognition": "Custom",
+        "custom_recognition": "PatchworkGrounding",
+        "custom_recognition_param": {
+          "description": "Export CSV button on the right side of the report toolbar",
+          "x_norm": 840,
+          "y_norm": 210
+        }
+      }
+    ],
+    "action": "Custom",
+    "custom_action": "click_selector",
+    "custom_action_param": {
+      "selector": "button[data-testid='export-csv']"
+    },
+    "wait_freezes": {
+      "time": 500
+    },
+    "interrupt": [
+      "dismiss_download_notice"
+    ],
+    "timeout": 10000
+  }
+}

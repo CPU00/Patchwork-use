@@ -1,9 +1,10 @@
-# Patchwork-Use Adapter & Telemetry Plugin Guide
+# Patchwork-Use Adapter, Capability & Telemetry Plugin Guide
 
-Patchwork-Use separates **what to observe and decide** (Layers 0–4) from **how to act on and inspect a target application** (Layer 5 + Telemetry). To support a new desktop app, browser flow, mobile device, or custom automation daemon, implement two clean interfaces:
+Patchwork-Use separates **what to observe and decide** (Layers 0–4 + `CapabilityRouter`) from **how to act on and inspect a target application** (the `ActionGateway` narrow waist + `CapabilityRegistry` + `SkillAdapter` + `TelemetryProvider`). To support a new desktop app, CLI tool, browser flow, mobile device, or custom automation daemon, plug into three clean interfaces:
 
-- **`SkillAdapter`** (`patchwork_use.adapters.base`) — deterministic execution of actions and multi-step skills.
-- **`TelemetryProvider`** (`patchwork_use.telemetry.base`) — read-only structured signals (app logs, RPC/network traces, database diffs) aligned to each `TimeSlicePacket`.
+- **`CapabilityRegistry` (`patchwork_use.capabilities`)** — priority-ordered capability routing from `P0 API/CLI` down to `P6 SendInput`, including built-in `CliCapabilityAdapter` (P0) and `DesktopUiaCapabilityAdapter` (P2).
+- **`SkillAdapter` (`patchwork_use.adapters.base`)** — deterministic execution of actions and multi-step skills, mediated through `ActionGateway` + `ControlLease`.
+- **`TelemetryProvider` (`patchwork_use.telemetry.base`)** — read-only structured signals (app logs, RPC/network traces, database diffs) aligned to each `TimeSlicePacket`.
 
 ---
 
@@ -132,6 +133,35 @@ For deterministic local workflows without installing external CV runtimes, build
 ### F. Mobile Automation (ADB)
 
 For Android devices or emulators, either use `MaaFrameworkAdapter(MaaBridgeConfig(controller_kind="adb", ...))` or implement a lightweight `SkillAdapter` using `adb shell input tap`, `adb shell input swipe`, `adb shell input keyevent`, and `uiautomator dump`. Combine it with `scrcpy` or `adb exec-out screencap` feeding Layer 0 so the entire 4-tier cloud stack works identically on mobile apps.
+
+### G. Priority-Ordered Capability Packs (`capabilities/` — `v0.1.2`)
+
+Instead of jumping straight to pixel clicks, register your adapters in `CapabilityRegistry` so Patchwork-Use always prefers the most deterministic tier first:
+
+| Tier | Constant | Built-In / Recommended Provider |
+|---|---|---|
+| **P0** | `TIER_P0_API_CLI` | `CliCapabilityAdapter` (allowlisted subprocess commands, `$0`, zero GUI fragility) |
+| **P1** | `TIER_P1_BROWSER` | `PlaywrightAdapter` (semantic DOM / CDP selectors) |
+| **P2** | `TIER_P2_UIA` | `DesktopUiaCapabilityAdapter` (Windows UIA tree + clipboard) |
+| **P3** | `TIER_P3_VERIFIED_SKILL` | `SkillExecutor` / `SkillRegistry` ([`skills_catalog/`](../skills_catalog/README.md)) & `MacroSkillAdapter` |
+| **P4** | `TIER_P4_CV_OCR` | `MaaFrameworkAdapter` / `TemplateMatchRecognizer` / `OcrRecognizer` |
+| **P5** | `TIER_P5_VLM` | `RoboticsER2Client` / `CapabilityRouter` (novel UI only) |
+| **P6** | `TIER_P6_RAW_INPUT` | `Win32SendInputDriver` (last-resort raw coordinates) |
+
+```python
+from patchwork_use import (
+    CapabilityRegistry,
+    CliCapabilityAdapter,
+    DesktopUiaCapabilityAdapter,
+    TIER_P0_API_CLI,
+    TIER_P2_UIA,
+)
+
+registry = CapabilityRegistry()
+registry.register(TIER_P0_API_CLI, "cli", CliCapabilityAdapter(dry_run=True), capabilities={"run_command", "read_file"})
+registry.register(TIER_P2_UIA, "uia", DesktopUiaCapabilityAdapter(dry_run=True), capabilities={"click_uia", "read_clipboard"})
+best = registry.resolve("run_command")  # Always picks P0 CLI over GUI tiers
+```
 
 ---
 

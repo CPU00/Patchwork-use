@@ -1,0 +1,180 @@
+{
+  "skill_id": "windows_app_launch_and_healthcheck",
+  "name": "Windows App Launch & UI Readiness Healthcheck",
+  "version": 1,
+  "description": "Launch or focus a local Windows application or dev server UI, wait for UI freeze settle, dismiss consent/update modal interrupts, and verify window_title_contains plus readiness log file_exists and file_nonempty.",
+  "app_scope": "desktop",
+  "status": "verified",
+  "parameters": [
+    {
+      "name": "window_title",
+      "param_type": "string",
+      "required": true,
+      "default": "Local Dev App",
+      "description": "Expected window title substring for the target application."
+    },
+    {
+      "name": "ready_log_path",
+      "param_type": "string",
+      "required": true,
+      "default": null,
+      "description": "Path to the application readiness or healthcheck log file."
+    },
+    {
+      "name": "launch_command",
+      "param_type": "string",
+      "required": false,
+      "default": "",
+      "description": "Optional local command used to start the application or dev server."
+    }
+  ],
+  "preconditions": [
+    {
+      "kind": "process_exit_zero",
+      "params": {
+        "exit_code": 0
+      }
+    }
+  ],
+  "steps": [
+    {
+      "step_id": "focus_target_window",
+      "action": "focus_window",
+      "target": {
+        "target_id": "app_main_window",
+        "description": "Main window frame of the target desktop application",
+        "resolvers": [
+          {
+            "type": "uia",
+            "params": {
+              "name": "${window_title}",
+              "control_type": "Window"
+            }
+          },
+          {
+            "type": "template",
+            "params": {
+              "template_path": "templates/app_titlebar_icon.png",
+              "threshold": 0.82
+            }
+          },
+          {
+            "type": "ocr",
+            "params": {
+              "expected": [
+                "${window_title}"
+              ]
+            }
+          },
+          {
+            "type": "vision_grounding",
+            "params": {
+              "description": "Main application window titlebar matching ${window_title}",
+              "x_norm": 500,
+              "y_norm": 40
+            }
+          }
+        ]
+      },
+      "params": {
+        "window_title": "${window_title}",
+        "launch_command": "${launch_command}"
+      },
+      "wait_freeze_ms": 600,
+      "timeout_ms": 10000,
+      "interrupt_handlers": [
+        "dismiss_update_modal",
+        "dismiss_consent_modal"
+      ]
+    },
+    {
+      "step_id": "verify_ui_ready",
+      "action": "wait_ready",
+      "target": {
+        "target_id": "app_ready_indicator",
+        "description": "Application ready status badge in the primary workspace",
+        "resolvers": [
+          {
+            "type": "uia",
+            "params": {
+              "name": "Ready",
+              "control_type": "Text",
+              "automation_id": "status_ready"
+            }
+          },
+          {
+            "type": "template",
+            "params": {
+              "template_path": "templates/app_ready_badge.png",
+              "threshold": 0.82
+            }
+          },
+          {
+            "type": "ocr",
+            "params": {
+              "expected": [
+                "Ready",
+                "Connected",
+                "Healthy"
+              ]
+            }
+          },
+          {
+            "type": "vision_grounding",
+            "params": {
+              "description": "Ready status indicator badge in the application header",
+              "x_norm": 160,
+              "y_norm": 90
+            }
+          }
+        ]
+      },
+      "params": {
+        "window_title": "${window_title}"
+      },
+      "wait_freeze_ms": 300,
+      "timeout_ms": 8000,
+      "interrupt_handlers": [
+        "dismiss_update_modal",
+        "dismiss_consent_modal"
+      ]
+    }
+  ],
+  "postconditions": [
+    {
+      "kind": "window_title_contains",
+      "params": {
+        "substring": "${window_title}"
+      }
+    },
+    {
+      "kind": "file_exists",
+      "params": {
+        "path": "${ready_log_path}"
+      }
+    },
+    {
+      "kind": "file_nonempty",
+      "params": {
+        "path": "${ready_log_path}",
+        "min_bytes": 1
+      }
+    }
+  ],
+  "stats": {
+    "runs": 6,
+    "successes": 6,
+    "failures": 0,
+    "consecutive_failures": 0,
+    "avg_latency_ms": 11.4,
+    "cloud_calls_saved": 12,
+    "last_verified_ms": 1735689600000
+  },
+  "tags": [
+    "desktop",
+    "windows",
+    "launch",
+    "healthcheck",
+    "readiness"
+  ]
+}

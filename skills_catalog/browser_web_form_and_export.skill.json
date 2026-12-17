@@ -1,0 +1,196 @@
+{
+  "skill_id": "browser_web_form_and_export",
+  "name": "Browser Web Form Fill & CSV Report Export",
+  "version": 1,
+  "description": "Universal browser workflow: navigate to report_url, handle cookie-banner interrupts, fill query via DOM/Template/OCR/VLM resolvers, click Export CSV, and verify file_exists and csv_columns.",
+  "app_scope": "browser",
+  "status": "verified",
+  "parameters": [
+    {
+      "name": "report_url",
+      "param_type": "string",
+      "required": true,
+      "default": "https://reports.example.local/dashboard",
+      "description": "Target web report dashboard URL."
+    },
+    {
+      "name": "query",
+      "param_type": "string",
+      "required": true,
+      "default": "status:active",
+      "description": "Filter or search query entered into the web form."
+    },
+    {
+      "name": "output_csv_path",
+      "param_type": "string",
+      "required": true,
+      "default": null,
+      "description": "Expected local path of the exported CSV report file."
+    },
+    {
+      "name": "expected_columns",
+      "param_type": "array",
+      "required": false,
+      "default": [
+        "id",
+        "name",
+        "amount"
+      ],
+      "description": "Required CSV header columns verified by OutcomeVerifier."
+    }
+  ],
+  "preconditions": [
+    {
+      "kind": "dom_selector_visible",
+      "params": {
+        "selector": "body"
+      }
+    }
+  ],
+  "steps": [
+    {
+      "step_id": "navigate_report_page",
+      "action": "navigate",
+      "target": null,
+      "params": {
+        "url": "${report_url}"
+      },
+      "wait_freeze_ms": 400,
+      "timeout_ms": 10000,
+      "interrupt_handlers": [
+        "dismiss_cookie_banner",
+        "dismiss_session_modal"
+      ]
+    },
+    {
+      "step_id": "fill_query_input",
+      "action": "fill_selector",
+      "target": {
+        "target_id": "report_query_input",
+        "description": "Report search or filter query input element",
+        "resolvers": [
+          {
+            "type": "dom",
+            "params": {
+              "selector": "input[name='query'], input[data-testid='report-query']"
+            }
+          },
+          {
+            "type": "template",
+            "params": {
+              "template_path": "templates/web_query_input.png",
+              "threshold": 0.8
+            }
+          },
+          {
+            "type": "ocr",
+            "params": {
+              "expected": [
+                "Search",
+                "Filter query"
+              ]
+            }
+          },
+          {
+            "type": "vision_grounding",
+            "params": {
+              "description": "Search or filter text input above the report table",
+              "x_norm": 360,
+              "y_norm": 210
+            }
+          }
+        ]
+      },
+      "params": {
+        "selector": "input[name='query']",
+        "value": "${query}"
+      },
+      "wait_freeze_ms": 200,
+      "timeout_ms": 5000,
+      "interrupt_handlers": [
+        "dismiss_cookie_banner"
+      ]
+    },
+    {
+      "step_id": "click_export_csv",
+      "action": "click_selector",
+      "target": {
+        "target_id": "export_csv_button",
+        "description": "Export CSV button in the web report toolbar",
+        "resolvers": [
+          {
+            "type": "dom",
+            "params": {
+              "selector": "button[data-testid='export-csv'], button.export-csv"
+            }
+          },
+          {
+            "type": "template",
+            "params": {
+              "template_path": "templates/web_export_csv_btn.png",
+              "threshold": 0.84
+            }
+          },
+          {
+            "type": "ocr",
+            "params": {
+              "expected": [
+                "Export CSV",
+                "Download CSV"
+              ]
+            }
+          },
+          {
+            "type": "vision_grounding",
+            "params": {
+              "description": "Export CSV button on the right side of the report toolbar",
+              "x_norm": 840,
+              "y_norm": 210
+            }
+          }
+        ]
+      },
+      "params": {
+        "selector": "button[data-testid='export-csv']"
+      },
+      "wait_freeze_ms": 500,
+      "timeout_ms": 10000,
+      "interrupt_handlers": [
+        "dismiss_download_notice"
+      ]
+    }
+  ],
+  "postconditions": [
+    {
+      "kind": "file_exists",
+      "params": {
+        "path": "${output_csv_path}"
+      }
+    },
+    {
+      "kind": "csv_columns",
+      "params": {
+        "path": "${output_csv_path}",
+        "expected_columns": "${expected_columns}",
+        "min_rows": 1
+      }
+    }
+  ],
+  "stats": {
+    "runs": 4,
+    "successes": 4,
+    "failures": 0,
+    "consecutive_failures": 0,
+    "avg_latency_ms": 18.5,
+    "cloud_calls_saved": 12,
+    "last_verified_ms": 1735689600000
+  },
+  "tags": [
+    "browser",
+    "playwright",
+    "web",
+    "form",
+    "csv",
+    "export"
+  ]
+}

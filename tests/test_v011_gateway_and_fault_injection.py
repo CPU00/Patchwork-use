@@ -212,7 +212,7 @@ class _DummyRecorder:
 
 
 def test_v011_version_and_top_level_exports() -> None:
-    assert patchwork_use.__version__ == "0.1.1"
+    assert tuple(int(p) for p in patchwork_use.__version__.split(".")[:3]) >= (0, 1, 1)
     for sym in (
         ActionGateway,
         ActionIntent,

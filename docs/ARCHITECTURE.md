@@ -1,6 +1,6 @@
 # Patchwork-Use Architecture & Protocol Specification
 
-This document describes the 5-layer heterogeneous multimodal pipeline, the 4-state Arbitrator FSM, `gemini-4-live` WebSocket protocol engineering details, MAD frame-diff deduplication, and the `patchwork.incident_bundle/v2` four-signal evidence schema.
+This document describes the **`v0.1.2` Hourglass Computer-Use Runtime** — including the unified `ActionGateway` narrow waist, the 5-layer heterogeneous multimodal pipeline, durable SQLite WAL `TaskEngine`, provider-agnostic `CapabilityRouter`, `AdaptiveFrameRouter` + 3-channel `InterruptionController`, Verified Skill Compiler & 4-layer memory, the 4-state Arbitrator FSM, `gemini-4-live` WebSocket protocol notes, and the `patchwork.incident_bundle/v2` four-signal evidence schema. See [REVIEW-RETROSPECTIVE-v0.1.2.md](REVIEW-RETROSPECTIVE-v0.1.2.md) for an honest architectural audit of shipped vs. deferred pieces.
 
 ---
 
@@ -259,3 +259,58 @@ Whenever an anomaly triggers `MODE_REPAIR`, the Arbitrator snapshots a monotonic
   }
 }
 ```
+
+---
+
+## 6. `v0.1.2` Hourglass Runtime Architecture
+
+`v0.1.2` unifies real-time copilot control and long-horizon unattended execution around a single **Hourglass Narrow Waist** so no subsystem can bypass safety, lease, budget, or audit invariants:
+
+```mermaid
+flowchart TB
+    subgraph TOP["Upper Brain, Agents & Perception"]
+        MCP["PatchworkMcpServer (10 stdio tools) & JSON CLI"]
+        ENG["Durable TaskEngine (Mission -> Task -> Step -> Attempt)"]
+        PROV["CapabilityRouter (Gemini / OpenAI-Compat / Anthropic)"]
+        PERC["AdaptiveFrameRouter (3-way fan-out + burst)<br/>& 3-Channel InterruptionController"]
+        SKL["Verified Skill Compiler + 4-Layer MemoryManager<br/>+ 5-Signal MultiSignalStuckDetector"]
+    end
+
+    subgraph WAIST["Unified Narrow Waist (core/gateway.py)"]
+        GW["ActionGateway (7 Safety Gates)<br/>ControlLease · WorldStateStore · BudgetController"]
+    end
+
+    subgraph BOT["Priority-Ordered CapabilityRegistry (P0 -> P6)"]
+        P0["P0 API/CLI (CliCapabilityAdapter)"]
+        P1["P1 Browser (PlaywrightAdapter)"]
+        P2["P2 UIA (DesktopUiaCapabilityAdapter)"]
+        P3["P3 Verified Skill (skills_catalog/ & MacroRunner)"]
+        P4["P4 CV/OCR & MaaFramework"]
+        P5["P5 VLM Grounding (Robotics-ER-2 / Local VLM)"]
+        P6["P6 Raw SendInput HAL (Win32SendInputDriver)"]
+    end
+
+    TOP --> GW --> BOT
+```
+
+### Key `v0.1.2` Subsystems
+
+1. **Unified Narrow Waist (`core/gateway.py`)**:
+   - `ActionGateway` mediates every `ActionIntent` and enforces 7 hard gates: active `ControlLease` ownership, non-revoked lease, non-expired deadline, foreground window match against `WorldStateStore`, non-cancelled thread, mode/dry-run gate, and `BudgetController` authorization.
+   - Eliminates the historical split between `SkillAdapter` execution and `gemini-4-live` direct actuation.
+
+2. **Durable Runtime & MCP (`runtime/`, `agents/`, `cli.py`)**:
+   - `EventStore` (SQLite WAL append-only event log) + `TaskEngine` (`Mission → Task → Step → Attempt`) persist every checkpoint and classify steps by `SideEffectKind` (`read_only`, `local_write`, `external_write`). On crash-resume, `external_write` steps invoke a `StepReconciler` before retrying so side effects never silently double-execute.
+   - `BudgetController` unifies per-tier quotas and USD caps across live, decision, embedding, grounding, and provider router calls.
+   - `PatchworkMcpServer` (`patchwork-use mcp`) exposes 10 stdio JSON-RPC 2.0 tools (`world.state`, `action.execute`, `task.*`, `skill.list`, `skill.run`, `incident.*`, `delegate.verdict`) paired with `CodingAgentDelegate` and JSON CLI subcommands (`patchwork-use task|skill|incident`).
+
+3. **Verified Skill Compiler, 4-Layer Memory & Stuck Detection (`skills/`, `memory/`, `skills_catalog/`)**:
+   - Two-phase distillation: `TrajectoryRecorder` captures exploratory steps → `SkillCompiler` synthesizes a parameterized `VerifiedSkill` (`candidate`) → `OutcomeVerifier` checks machine-verifiable pre/postconditions → promotes to `verified` for `$0` replay via `SkillExecutor` with single-step drift self-healing and MaaFramework `.maa.json` export.
+   - `MemoryManager` provides Working, Episodic, Semantic (SQLite FTS5), and Procedural layers. `MultiSignalStuckDetector` fuses 5 signals (visual stagnation, repeated actions, failure streaks, oscillation, and timeout/no-progress) into typed `StuckVerdict` classifications.
+   - Ships 4 verified skills in [`skills_catalog/`](../skills_catalog/README.md) and 3 runnable distillation examples (`examples/distill_01..03_*.py`).
+
+4. **Provider-Agnostic Routing, Adaptive Perception & Interruption (`providers/`, `perception/`, `capabilities/`)**:
+   - `CapabilityRouter` routes `ProviderRequest`s by `ModelCapability` across `GeminiProvider`, `OpenAICompatProvider`, and `AnthropicProvider`, enforcing `PrivacyMode` (`local_only`), HTTP `429` cooldown windows, and strict non-retry on side-effecting calls.
+   - `AdaptiveFrameRouter` fans captured frames out to 3 sinks (recorder, fast router, live observer) with a bounded ring buffer and motion-triggered burst sampling.
+   - `InterruptionController` separates `stop_speaking`, `stop_thinking`, and `stop_acting` channels across 5 interaction modes (`observe`, `coach`, `copilot`, `autopilot`, `teach`).
+   - `CapabilityRegistry` selects the lowest-tier (most deterministic) registered provider from `P0 API/CLI` down to `P6 SendInput`.

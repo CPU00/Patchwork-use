@@ -103,15 +103,24 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full 4-state Arbitrator
 
 ---
 
-## Shipped Layer-5 Actuation Fabric (`v0.1.0`)
+## `v0.1.2` Hourglass Computer-Use Runtime
 
-Beyond the 4-tier cloud brain, `v0.1.0` ships a complete, composable **Layer-5 Actuation Fabric** ([RFC-001](docs/RFC-001-ACTUATION-FABRIC.md)) with zero mandatory heavy dependencies:
+Building on the 4-tier heterogeneous cloud brain and `v0.1.0` Layer-5 Actuation Fabric ([RFC-001](docs/RFC-001-ACTUATION-FABRIC.md)), **`v0.1.2`** upgrades Patchwork-Use into a durable, vendor-agnostic **Hourglass Computer-Use Runtime**:
 
-- **6-Space Geometry Engine (`core/coords.py`) & 7-Tier `AutoCoordinateResolver` (`core/grounding.py`)**: Typed transforms across `VirtualDesktopPx` (including negative multi-monitor origins), `MonitorLocalPx` (DPI-aware), `WindowClientPx`, `ContentViewportPx` (automatic letterbox stripping), `Normalized1000`, and `RelativeAnchor`, plus a 7-tier resolver (`anchor_cache → uia → template → ocr → som → robotics_er2 (+ coarse-to-fine ROI zoom) → deixis / direct`).
-- **Skill Distillation Compiler (`core/distiller.py`)**: Promotes verified VLM clicks into persistent 64-bit dHash + pure-NumPy FFT NCC local anchors (`LearnedAnchorCache`), turning novel clicks into **`$0` `<5 ms`** local hits with automatic drift invalidation and export to MaaFramework or Patchwork macro nodes.
-- **Modern Win32 `SendInput` HAL (`adapters/input_win32.py`)**: Negative multi-monitor `MOUSEEVENTF_VIRTUALDESK` normalization, hardware scancodes, IME-immune UTF-16 `KEYEVENTF_UNICODE` typing, exception-safe modifier chords (`finally` release), cubic Bezier drags, UIPI elevation compatibility checks, and Tier S3 background `PostMessageW`/`SendMessageW` clicks.
-- **Bidirectional `MaaFramework` Bridge (`adapters/maa_bridge.py`)**: Optional zero-hard-dep integration in both directions — `Patchwork → MaaFramework` (`MaaFrameworkAdapter` for Win32/ADB/Browser/Linux/Gamepad/PlayCover) and `MaaFramework → Patchwork` (`PatchworkGroundingRecognition`, `PatchworkDecisionRecognition`, `PatchworkLiveEscapeAction`), plus bidirectional `PipelineSchemaConverter` (Patchwork Macro ⇄ MaaFramework Pipeline v2).
-- **Zero-Dep `MacroGraph` Engine (`macros/`) & Tier S1 `PlaywrightAdapter` (`adapters/playwright_adapter.py`)**: Declarative DAG runner (`MacroGraph` / `MacroRunner` / `MacroSkillAdapter`) with `interrupt` popup priority, `WaitFreezeSpec` frame-stability barriers, and template/feature/color/OCR/UIA/VLM recognizers, paired with semantic browser DOM & SoM control via optional Playwright/CDP.
+- **Unified Narrow Waist (`core/gateway.py`)**: Every single action—whether from `SkillAdapter`, `MacroRunner`, `PlaywrightAdapter`, `gemini-4-live`, CLI, or MCP—now flows through `ActionGateway` + `ControlLease` + `WorldStateStore`. Eliminates dual execution paths and enforces 7 hard gates (stale foreground window, expired deadline, revoked lease, cancelled thread, mode lock, dry-run gate, and budget guard).
+- **Durable Runtime, Unified Budget & MCP (`runtime/`, `agents/`, `cli.py`)**:
+  - SQLite WAL `EventStore` + `TaskEngine` (`Mission → Task → Step → Attempt`) with crash-resume `external_write` reconciliation so interrupted side-effecting steps never silently double-execute.
+  - Unified `BudgetController` coordinating Free/Paid tier quotas and USD circuit breakers across all subsystems.
+  - **10-tool stdio JSON-RPC 2.0 `PatchworkMcpServer`** (`patchwork-use mcp`) + `CodingAgentDelegate` + machine-readable JSON CLI (`patchwork-use task|skill|incident ...`) so external coding agents can observe, act, run skills, and triage incidents safely.
+- **Verified Skill Compiler, 4-Layer Memory & Bundled [`skills_catalog/`](skills_catalog/README.md) (`skills/`, `memory/`)**:
+  - Two-phase skill distillation (`Explore → Candidate → OutcomeVerifier → Verified → $0 Replay → Single-Step Drift Self-Healing`) with bidirectional MaaFramework Pipeline v2 export.
+  - 4-layer `MemoryManager` (Working + Episodic + Semantic FTS5 + Procedural) paired with 5-signal `MultiSignalStuckDetector`.
+  - **4 ready-to-use distilled skills** in [`skills_catalog/`](skills_catalog/README.md) (`desktop_save_as_document`, `browser_web_form_and_export`, `windows_app_launch_and_healthcheck`, `git_ci_build_verify_loop` — each with `.skill.json` + `.maa.json`) and **3 runnable distillation examples** (`examples/distill_01..03_*.py`).
+- **Provider-Agnostic Routing & Real-Time Control (`providers/`, `perception/`, `capabilities/`)**:
+  - `CapabilityRouter` across Gemini Free/Paid, OpenAI-compatible local/cloud endpoints, and Anthropic — with `local_only` privacy mode, HTTP `429` cooldown, and strict side-effect non-retry.
+  - `AdaptiveFrameRouter` (3-way fan-out + ring buffer + burst sampling) and 3-channel `InterruptionController` (`stop_speaking` / `stop_thinking` / `stop_acting` + `observe`/`coach`/`copilot`/`autopilot`/`teach` interaction modes).
+  - Priority-ordered `CapabilityRegistry` (`P0 API/CLI → P1 Browser → P2 UIA → P3 Verified Skill → P4 CV/OCR → P5 VLM → P6 SendInput`) with built-in `CliCapabilityAdapter` and `DesktopUiaCapabilityAdapter`.
+- **Layer-5 Actuation Fabric (`core/coords.py`, `core/grounding.py`, `core/distiller.py`, `adapters/`, `macros/`)**: 6-space geometry engine (`VirtualDesktopPx` → `RelativeAnchor`), 7-tier `AutoCoordinateResolver`, `LearnedAnchorCache` (`$0` `<5 ms` local FFT NCC replay), modern Win32 `SendInput` HAL, bidirectional `MaaFramework` bridge, zero-dep `MacroGraph` engine, and `PlaywrightAdapter`.
 
 ---
 
@@ -174,14 +183,19 @@ GEMINI_API_KEY_FREE=your-free-ai-studio-key
 Verify the installation, Arbitrator FSM, safety guards, and custom adapters without making any network calls or touching OS input:
 
 ```bash
-# Built-in offline CLI checks
+# Built-in offline CLI checks & bundled skill catalog
 patchwork-use dry-run
 patchwork-use selftest
+patchwork-use skill list
+patchwork-use mcp  # 10-tool stdio JSON-RPC 2.0 MCP server
 
-# Runnable offline examples
+# Runnable offline & distillation examples
 python examples/minimal_dry_run.py
 python examples/custom_adapter_demo.py
 python examples/actuation_fabric_demo.py
+python examples/distill_01_explore_to_verified_skill.py
+python examples/distill_02_web_form_and_csv_export.py
+python examples/distill_03_mcp_agent_skill_workflow.py
 ```
 
 ### 4. Verify Cloud API Connectivity (Free Tier)
@@ -206,10 +220,12 @@ Patchwork-Use is designed for safe, auditable automation by default:
 
 ## Documentation
 
-- [**Architecture & Protocol Guide**](docs/ARCHITECTURE.md) — 5-layer pipeline, 4-state Arbitrator FSM, `gemini-4-live` WebSocket engineering notes, MAD dedup, Layer-5 Actuation Fabric, and `patchwork.incident_bundle/v2`.
-- [**Adapter & Telemetry Plugin Guide**](docs/ADAPTERS.md) — How to use and extend `Win32SendInputDriver`, `MaaFrameworkAdapter`, `PlaywrightAdapter`, `MacroSkillAdapter`, `HttpRpcAdapter`, and `TelemetryProvider`.
-- [**RFC-001: Actuation Fabric & Skill Distillation**](docs/RFC-001-ACTUATION-FABRIC.md) — Design and implementation spec for the Layer-5 Actuation Fabric (implemented in `v0.1.0`).
-- [**Reusable Agent Skill (`SKILL.md`)**](docs/SKILL.md) — Drop-in SOP for AI coding agents running autonomous computer-use QA and root-cause triage.
+- [**Architecture & Protocol Guide**](docs/ARCHITECTURE.md) — Hourglass `ActionGateway` narrow waist, 5-layer pipeline, durable SQLite WAL `TaskEngine`, `CapabilityRouter`, `AdaptiveFrameRouter`, 3-channel `InterruptionController`, 4-state Arbitrator FSM, `gemini-4-live` WebSocket notes, and `patchwork.incident_bundle/v2`.
+- [**Adapter, Capability & Telemetry Guide**](docs/ADAPTERS.md) — Priority-ordered `CapabilityRegistry` (`P0 → P6`), `CliCapabilityAdapter`, `DesktopUiaCapabilityAdapter`, `Win32SendInputDriver`, `MaaFrameworkAdapter`, `PlaywrightAdapter`, `MacroSkillAdapter`, `HttpRpcAdapter`, and `TelemetryProvider`.
+- [**Bundled Distilled Skills Catalog (`skills_catalog/`)**](skills_catalog/README.md) — 4 verified parameterized skills (`.skill.json` + MaaFramework `.maa.json`) with CLI and MCP usage.
+- [**`v0.1.2` Review Retrospective**](docs/REVIEW-RETROSPECTIVE-v0.1.2.md) — Honest, evidence-backed point-by-point scorecard against the Astra Low & Astra Ultra architecture reviews (shipped vs. partially shipped vs. intentionally deferred).
+- [**RFC-001: Actuation Fabric & Skill Distillation**](docs/RFC-001-ACTUATION-FABRIC.md) — Design and implementation spec for the Layer-5 Actuation Fabric.
+- [**Reusable Agent Skill (`SKILL.md`)**](docs/SKILL.md) — Drop-in SOP for AI coding agents running autonomous computer-use QA, MCP workflows, and root-cause triage.
 - [**License**](LICENSE) — MIT License.
 
 ---
