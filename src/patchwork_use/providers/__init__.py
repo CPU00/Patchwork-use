@@ -18,6 +18,14 @@ from .base import (
     ProviderTier,
     is_rate_limit_error,
 )
+from .cli_agent_provider import (
+    DEFAULT_CLI_AGENT_CAPABILITIES,
+    DEFAULT_CLI_AGENT_PURPOSES,
+    CliAgentConfig,
+    CliAgentProvider,
+    CliKind,
+    CliRunnerFn,
+)
 from .gemini_provider import GEMINI_CAPABILITIES, GeminiProvider
 from .openai_compat_provider import (
     DEFAULT_OPENAI_COMPAT_CAPABILITIES,
@@ -33,6 +41,12 @@ __all__ = [
     "AnthropicProvider",
     "AnthropicTransport",
     "CapabilityRouter",
+    "CliAgentConfig",
+    "CliAgentProvider",
+    "CliKind",
+    "CliRunnerFn",
+    "DEFAULT_CLI_AGENT_CAPABILITIES",
+    "DEFAULT_CLI_AGENT_PURPOSES",
     "DEFAULT_OPENAI_COMPAT_CAPABILITIES",
     "GEMINI_CAPABILITIES",
     "GeminiProvider",

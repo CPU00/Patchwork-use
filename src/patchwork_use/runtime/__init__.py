@@ -9,7 +9,10 @@ from .budget import (
     ModelQuotaPolicy,
     TierName,
 )
+from .cross_process_lease import CrossProcessLease, CrossProcessLeaseStore
+from .default_handlers import bind_default_task_handlers
 from .event_store import EventRecord, EventStore
+from .facade import PatchworkRuntime
 from .task_engine import (
     ReconcileOutcome,
     SideEffectKind,
@@ -27,10 +30,13 @@ from .task_engine import (
 __all__ = [
     "BudgetAuthorization",
     "BudgetController",
+    "CrossProcessLease",
+    "CrossProcessLeaseStore",
     "DEFAULT_MODEL_QUOTA_POLICIES",
     "EventRecord",
     "EventStore",
     "ModelQuotaPolicy",
+    "PatchworkRuntime",
     "ReconcileOutcome",
     "SideEffectKind",
     "StepCheckpoint",
@@ -43,4 +49,5 @@ __all__ = [
     "TaskSpec",
     "TaskStatus",
     "TierName",
+    "bind_default_task_handlers",
 ]

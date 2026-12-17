@@ -1,6 +1,6 @@
 # RFC-001: Heterogeneous Actuation Fabric, Bidirectional MaaFramework Compatibility & Skill Distillation
 
-> **Status**: **Implemented in `v0.1.0` (Waves A, B, and C shipped)**  
+> **Status**: Implemented in v0.1.0–v0.1.2 (Historical Design RFC — for current runtime specifications, see [docs/ARCHITECTURE.md](ARCHITECTURE.md)).
 > **Scope**: Evolving `Patchwork-Use` Layer 5 from a flat `SkillAdapter` into a composable, multi-tier **Actuation Fabric** covering bidirectional `MaaFramework` compatibility (`adapters/maa_bridge.py`), zero-dependency template macros (`macros/`), 6-space geometry & 7-tier automatic coordinate resolution (`core/coords.py`, `core/grounding.py`), skill distillation (`core/distiller.py`), capability-negotiated Win32 `SendInput` HAL (`adapters/input_win32.py`), and Tier S1 browser automation (`adapters/playwright_adapter.py`).
 
 ---

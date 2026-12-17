@@ -17,6 +17,8 @@ from ..core.gateway import ActionGateway, ActionIntent, PRIORITY_HUMAN
 from ..core.policy import ActionSideEffect, TrustLevel
 from ..core.protocol import ActionSpec, RepairVerdict
 from ..core.repair_bridge import RepairBridge
+from ..runtime.cross_process_lease import CrossProcessLeaseStore
+from ..runtime.default_handlers import bind_default_task_handlers
 from ..runtime.task_engine import SideEffectKind, StepSpec, TaskEngine, TaskSpec, TaskStatus
 from ..skills.compiler import SkillExecutor, SkillRegistry
 from ..skills.schema import ResolverSpec, SkillStep, VerifiedSkill
@@ -33,7 +35,7 @@ SUPPORTED_MCP_PROTOCOL_VERSIONS: tuple[str, ...] = (
 try:
     from .. import __version__ as _PKG_VERSION
 except Exception:  # noqa: BLE001
-    _PKG_VERSION = "0.1.2"
+    _PKG_VERSION = "0.1.3"
 
 SERVER_VERSION: str = str(_PKG_VERSION)
 
@@ -326,11 +328,21 @@ class PatchworkMcpServer:
         *,
         server_name: str = "patchwork-use",
         server_version: str = SERVER_VERSION,
+        register_default_handlers: bool = True,
+        cross_process_lease: CrossProcessLeaseStore | None = None,
     ) -> None:
         self.dry_run: bool = bool(dry_run)
-        self.gateway: ActionGateway = (
-            gateway if gateway is not None else ActionGateway(dry_run=self.dry_run)
-        )
+        self._owns_cross_process_lease: bool = False
+        self.cross_process_lease: CrossProcessLeaseStore | None = cross_process_lease
+        if gateway is not None:
+            self.gateway: ActionGateway = gateway
+            if self.cross_process_lease is not None and self.gateway.cross_process_lease is None:
+                self.gateway.cross_process_lease = self.cross_process_lease
+        else:
+            self.gateway = ActionGateway(
+                dry_run=self.dry_run,
+                cross_process_lease=self.cross_process_lease,
+            )
         self._owns_task_engine: bool = task_engine is None
         self.task_engine: TaskEngine = (
             task_engine if task_engine is not None else TaskEngine(":memory:")
@@ -357,6 +369,15 @@ class PatchworkMcpServer:
                 )
             else:
                 self.skill_provider = None
+        if register_default_handlers:
+            bind_default_task_handlers(
+                self.task_engine,
+                self.gateway,
+                adapter=self.adapter,
+                skill_provider=self.skill_provider,
+                dry_run=self.dry_run,
+                overwrite=False,
+            )
         self.server_name: str = server_name
         self.server_version: str = server_version
         self._tools: list[McpToolSpec] = self._build_tool_specs()
@@ -366,6 +387,8 @@ class PatchworkMcpServer:
         """Close owned runtime resources."""
         if self._owns_task_engine:
             self.task_engine.close()
+        if self._owns_cross_process_lease and self.cross_process_lease is not None:
+            self.cross_process_lease.close()
 
     def __enter__(self) -> PatchworkMcpServer:
         return self

@@ -110,6 +110,18 @@ class GeminiProvider:
     def supported_capabilities(self) -> frozenset[ModelCapability]:
         return self._capabilities
 
+    def model_for_capability(self, capability: ModelCapability) -> str:
+        """Return the concrete Gemini model name backing ``capability``."""
+        if capability in (ModelCapability.FAST_CLASSIFICATION, ModelCapability.VIDEO_AUDIT):
+            return self.decision_model
+        if capability == ModelCapability.EMBEDDING:
+            return self.embedding_model
+        if capability == ModelCapability.UI_GROUNDING:
+            return self.grounding_model
+        if capability in (ModelCapability.REALTIME_VIDEO, ModelCapability.REALTIME_AUDIO):
+            return self.live_model
+        return self.decision_model
+
     def estimated_cost_usd(self, req: ProviderRequest) -> float:
         if self.tier == "free":
             return 0.0
@@ -180,6 +192,8 @@ class GeminiProvider:
             return "local"
         if raw_tier == "free":
             return "free"
+        if raw_tier == "fallback":
+            return "fallback"
         return self.tier
 
     def invoke(self, req: ProviderRequest) -> ProviderResponse:

@@ -10,7 +10,7 @@ import time
 from typing import Any, Literal, Protocol, runtime_checkable
 
 PrivacyMode = Literal["cloud_allowed", "local_only"]
-ProviderTier = Literal["local", "free", "paid"]
+ProviderTier = Literal["local", "free", "paid", "fallback"]
 
 
 class ModelCapability(str, Enum):

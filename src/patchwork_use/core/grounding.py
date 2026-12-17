@@ -22,7 +22,7 @@ import re
 import subprocess
 import tempfile
 import time
-from typing import Any, Literal, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 import urllib.error
 import urllib.request
 
@@ -30,6 +30,11 @@ from PIL import Image
 
 from .config import ApiKeyResolver, KeyTier, mask_key, normalize_proxy_env, resolve_api_key
 from .distiller import DistilledAnchor, LearnedAnchorCache
+
+if TYPE_CHECKING:
+    from ..providers.router import CapabilityRouter
+    from ..runtime.budget import BudgetController
+    from .som_grid_grounder import SoMGridGrounder
 
 
 def _default_cache_root() -> Path:
@@ -90,6 +95,12 @@ GroundingTier = Literal[
     "template",
     "ocr",
     "som",
+    "som_choice_decision2",
+    "som_choice_live",
+    "grid_choice_decision2",
+    "grid_choice_live",
+    "capability_router",
+    "cli_agent",
     "robotics_er2",
     "robotics_er2_zoom",
     "deixis",
@@ -823,6 +834,145 @@ def parse_robotics_er2_output(
     )
 
 
+def parse_vlm_grounding_output(
+    raw_output: str,
+    *,
+    image_size: tuple[int, int] | None = None,
+    latency_ms: float = 0.0,
+    tier: GroundingTier = "capability_router",
+) -> GroundingResult:
+    """Parse structured VLM grounding JSON into a normalized ``GroundingResult``.
+
+    Supports:
+    - ``{"x_norm": int, "y_norm": int}``
+    - ``{"x": number, "y": number}`` (normalized 0..1000, 0..1, or pixels via ``image_size``)
+    - ``{"point": [y, x]}`` or ``[{"point": [y, x], ...}]`` (swapping ``[y, x] -> (x, y)``)
+    - ``{"not_found": true}`` or ``[]``
+    """
+    candidates = _extract_json_candidates(raw_output)
+    saw_empty_list = False
+    for obj in candidates:
+        if isinstance(obj, dict):
+            if obj.get("not_found") is True:
+                return GroundingResult(
+                    ok=False,
+                    x_norm=None,
+                    y_norm=None,
+                    tier=tier,
+                    not_found=True,
+                    latency_ms=latency_ms,
+                    raw_output=raw_output,
+                    reason="vlm_not_found",
+                )
+            if "x_norm" in obj and "y_norm" in obj:
+                try:
+                    nx = clamp_norm(float(obj["x_norm"]))
+                    ny = clamp_norm(float(obj["y_norm"]))
+                    return GroundingResult(
+                        ok=True,
+                        x_norm=nx,
+                        y_norm=ny,
+                        tier=tier,
+                        not_found=False,
+                        latency_ms=latency_ms,
+                        raw_output=raw_output,
+                        reason="vlm_xy_norm",
+                    )
+                except (TypeError, ValueError):
+                    pass
+            if "x" in obj and "y" in obj:
+                try:
+                    nx, ny = _normalize_coord_pair(float(obj["x"]), float(obj["y"]), image_size)
+                    return GroundingResult(
+                        ok=True,
+                        x_norm=nx,
+                        y_norm=ny,
+                        tier=tier,
+                        not_found=False,
+                        latency_ms=latency_ms,
+                        raw_output=raw_output,
+                        reason="vlm_xy",
+                    )
+                except (TypeError, ValueError):
+                    pass
+            pt = obj.get("point")
+            if isinstance(pt, (list, tuple)) and len(pt) == 2:
+                try:
+                    y_val = float(pt[0])
+                    x_val = float(pt[1])
+                    nx, ny = _normalize_coord_pair(x_val, y_val, image_size)
+                    return GroundingResult(
+                        ok=True,
+                        x_norm=nx,
+                        y_norm=ny,
+                        tier=tier,
+                        not_found=False,
+                        latency_ms=latency_ms,
+                        raw_output=raw_output,
+                        reason="vlm_point_yx",
+                    )
+                except (TypeError, ValueError):
+                    pass
+        elif isinstance(obj, list):
+            if not obj:
+                saw_empty_list = True
+                continue
+            for item in obj:
+                if isinstance(item, dict):
+                    if item.get("not_found") is True:
+                        return GroundingResult(
+                            ok=False,
+                            x_norm=None,
+                            y_norm=None,
+                            tier=tier,
+                            not_found=True,
+                            latency_ms=latency_ms,
+                            raw_output=raw_output,
+                            reason="vlm_not_found",
+                        )
+                    pt = item.get("point")
+                    if isinstance(pt, (list, tuple)) and len(pt) == 2:
+                        try:
+                            y_val = float(pt[0])
+                            x_val = float(pt[1])
+                            nx, ny = _normalize_coord_pair(x_val, y_val, image_size)
+                            return GroundingResult(
+                                ok=True,
+                                x_norm=nx,
+                                y_norm=ny,
+                                tier=tier,
+                                not_found=False,
+                                latency_ms=latency_ms,
+                                raw_output=raw_output,
+                                reason="vlm_list_point_yx",
+                            )
+                        except (TypeError, ValueError):
+                            continue
+
+    if saw_empty_list or re.search(r'"?not_found"?\s*:\s*true', raw_output, flags=re.IGNORECASE):
+        return GroundingResult(
+            ok=False,
+            x_norm=None,
+            y_norm=None,
+            tier=tier,
+            not_found=True,
+            latency_ms=latency_ms,
+            raw_output=raw_output,
+            reason="vlm_not_found",
+        )
+
+    return GroundingResult(
+        ok=False,
+        x_norm=None,
+        y_norm=None,
+        tier=tier,
+        not_found=False,
+        latency_ms=latency_ms,
+        raw_output=raw_output,
+        reason="vlm_parse_failed",
+    )
+
+
 class RoboticsER2Client:
     """Cloud ``gemini-robotics-er-2-preview`` UI grounding client.
 
@@ -1259,6 +1409,10 @@ class AutoCoordinateResolver:
         uia_provider: Callable[[str], tuple[int, int] | None] | None = None,
         template_provider: Callable[[Image.Image, str], tuple[int, int] | None] | None = None,
         ocr_provider: Callable[[Image.Image, str], tuple[int, int] | None] | None = None,
+        som_grid_grounder: SoMGridGrounder | None = None,
+        capability_router: CapabilityRouter | None = None,
+        grounding_purpose: str = "cold_explore",
+        prefer_som_grid_before_scarce_vlm: bool = True,
         robotics_client: RoboticsER2Client | None = None,
         deixis_client: DeixisLocalClient | None = None,
         enable_deixis: bool = True,
@@ -1271,6 +1425,10 @@ class AutoCoordinateResolver:
         self.uia_provider = uia_provider
         self.template_provider = template_provider
         self.ocr_provider = ocr_provider
+        self.som_grid_grounder = som_grid_grounder
+        self.capability_router = capability_router
+        self.grounding_purpose = grounding_purpose
+        self.prefer_som_grid_before_scarce_vlm = bool(prefer_som_grid_before_scarce_vlm)
         self.robotics_client = robotics_client
         self.deixis_client = deixis_client
         self.enable_deixis = enable_deixis
@@ -1416,7 +1574,7 @@ class AutoCoordinateResolver:
                     reason="ocr_provider",
                 )
 
-        # Tier 4: Set-of-Mark lookup (0 ms)
+        # Tier 4a: Set-of-Mark lookup (0 ms)
         if som_boxes:
             matched = GroundingCascade._match_som(som_boxes, som_id=som_id, target_desc=target_desc)
             if matched is not None:
@@ -1443,7 +1601,161 @@ class AutoCoordinateResolver:
                     reason=f"som_box:{matched.box_id}:{matched.label}",
                 )
 
-        # Tier 5: Cloud Robotics-ER 2 (+ optional coarse-to-fine ROI zoom)
+        # Tier 4b: SoMGridGrounder (discrete choice via Decision 2 / Live 4 before scarce VLMs)
+        som_grid_res: GroundingResult | None = None
+        if (
+            self.prefer_som_grid_before_scarce_vlm
+            and desc
+            and self.som_grid_grounder is not None
+            and self.som_grid_grounder.is_available()
+            and pil_img is not None
+        ):
+            som_grid_res = self.som_grid_grounder.ground(
+                pil_img,
+                desc,
+                som_boxes=som_boxes,
+                image_size=effective_size,
+            )
+            if som_grid_res.ok:
+                self._maybe_promote(desc, pil_img, som_grid_res)
+                return som_grid_res
+
+        # Tier 5a: CapabilityRouter multi-model grounding pool
+        router_res: GroundingResult | None = None
+        if desc and self.capability_router is not None and image is not None:
+            from ..providers.base import ModelCapability, ProviderRequest
+
+            req = ProviderRequest(
+                capability=ModelCapability.UI_GROUNDING,
+                prompt=desc,
+                image=pil_img if pil_img is not None else image,
+                payload={
+                    "purpose": self.grounding_purpose,
+                    "image_size": effective_size,
+                },
+            )
+            resp = self.capability_router.invoke(req)
+            tier_label: GroundingTier = (
+                "cli_agent" if resp.tier_used == "fallback" else "capability_router"
+            )
+            reason_tag = f"{resp.provider}:{resp.model}" if resp.model else resp.provider
+            if resp.ok:
+                rx_raw = resp.data.get("x_norm")
+                ry_raw = resp.data.get("y_norm")
+                gx_opt: int | None = None
+                gy_opt: int | None = None
+                not_found_flag = bool(resp.data.get("not_found", False))
+                if (
+                    isinstance(rx_raw, (int, float))
+                    and not isinstance(rx_raw, bool)
+                    and isinstance(ry_raw, (int, float))
+                    and not isinstance(ry_raw, bool)
+                ):
+                    gx_opt = clamp_norm(rx_raw)
+                    gy_opt = clamp_norm(ry_raw)
+                elif not not_found_flag and resp.text:
+                    parsed_resp = parse_vlm_grounding_output(
+                        resp.text,
+                        image_size=effective_size,
+                        latency_ms=resp.latency_ms,
+                        tier=tier_label,
+                    )
+                    if parsed_resp.ok:
+                        gx_opt = parsed_resp.x_norm
+                        gy_opt = parsed_resp.y_norm
+                    else:
+                        not_found_flag = parsed_resp.not_found
+
+                if gx_opt is not None and gy_opt is not None:
+                    total_latency = float(resp.latency_ms)
+                    final_raw = resp.text
+                    if self.enable_roi_zoom and pil_img is not None:
+                        from ..live.frame_pipeline import crop_roi_hd
+
+                        span = self.roi_zoom_half_span_norm
+                        rx1 = max(0, gx_opt - span)
+                        ry1 = max(0, gy_opt - span)
+                        rx2 = min(1000, gx_opt + span)
+                        ry2 = min(1000, gy_opt + span)
+                        if rx2 <= rx1:
+                            rx2 = min(1000, rx1 + 50)
+                        if ry2 <= ry1:
+                            ry2 = min(1000, ry1 + 50)
+                        roi_bytes = crop_roi_hd(pil_img, rx1, ry1, rx2, ry2)
+                        fine_req = ProviderRequest(
+                            capability=ModelCapability.UI_GROUNDING,
+                            prompt=desc,
+                            image=roi_bytes,
+                            payload={
+                                "purpose": self.grounding_purpose,
+                                "image_size": _extract_image_size(roi_bytes),
+                            },
+                        )
+                        fine_resp = self.capability_router.invoke(fine_req)
+                        if fine_resp.ok:
+                            fx_raw = fine_resp.data.get("x_norm")
+                            fy_raw = fine_resp.data.get("y_norm")
+                            fx_opt: int | None = None
+                            fy_opt: int | None = None
+                            if (
+                                isinstance(fx_raw, (int, float))
+                                and not isinstance(fx_raw, bool)
+                                and isinstance(fy_raw, (int, float))
+                                and not isinstance(fy_raw, bool)
+                            ):
+                                fx_opt = clamp_norm(fx_raw)
+                                fy_opt = clamp_norm(fy_raw)
+                            elif fine_resp.text:
+                                parsed_fine = parse_vlm_grounding_output(
+                                    fine_resp.text,
+                                    image_size=_extract_image_size(roi_bytes),
+                                    latency_ms=fine_resp.latency_ms,
+                                    tier=tier_label,
+                                )
+                                if parsed_fine.ok:
+                                    fx_opt = parsed_fine.x_norm
+                                    fy_opt = parsed_fine.y_norm
+                            if fx_opt is not None and fy_opt is not None:
+                                gx_opt = clamp_norm(rx1 + (rx2 - rx1) * (fx_opt / 1000.0))
+                                gy_opt = clamp_norm(ry1 + (ry2 - ry1) * (fy_opt / 1000.0))
+                                total_latency += float(fine_resp.latency_ms)
+                                final_raw = fine_resp.text
+                    router_res = GroundingResult(
+                        ok=True,
+                        x_norm=gx_opt,
+                        y_norm=gy_opt,
+                        tier=tier_label,
+                        not_found=False,
+                        latency_ms=total_latency,
+                        raw_output=final_raw,
+                        reason=reason_tag,
+                    )
+                    self._maybe_promote(desc, pil_img, router_res)
+                    return router_res
+
+                router_res = GroundingResult(
+                    ok=False,
+                    x_norm=None,
+                    y_norm=None,
+                    tier=tier_label,
+                    not_found=not_found_flag,
+                    latency_ms=float(resp.latency_ms),
+                    raw_output=resp.text,
+                    reason=f"{reason_tag}:not_found" if not_found_flag else f"{reason_tag}:parse_failed",
+                )
+            else:
+                router_res = GroundingResult(
+                    ok=False,
+                    x_norm=None,
+                    y_norm=None,
+                    tier=tier_label,
+                    not_found=bool(resp.data.get("not_found", False)),
+                    latency_ms=float(resp.latency_ms),
+                    raw_output=resp.text,
+                    reason=resp.error or f"{reason_tag}:failed",
+                )
+
+        # Tier 5b: Cloud Robotics-ER 2 (+ optional coarse-to-fine ROI zoom)
         robotics_res: GroundingResult | None = None
         if (
             desc
@@ -1516,6 +1828,10 @@ class AutoCoordinateResolver:
             return deixis_res
         if robotics_res is not None:
             return robotics_res
+        if router_res is not None:
+            return router_res
+        if som_grid_res is not None:
+            return som_grid_res
 
         return GroundingResult(
             ok=False,
@@ -1526,6 +1842,74 @@ class AutoCoordinateResolver:
             latency_ms=0.0,
             reason="no_grounding_match",
         )
+
+
+def build_grounding_provider_pool(
+    *,
+    budget: BudgetController | None = None,
+    free_gemini_models: Sequence[str] = ("gemini-robotics-er-2-preview", "gemini-4-hydrogen"),
+    paid_gemini_model: str | None = "gemini-robotics-er-2-preview",
+    openai_compat_configs: Sequence[Any] = (),
+    cli_agent_config: Any | None = None,
+    env_file: Path | None = None,
+    usage_path: Path | None = None,
+    default_proxy: str | None = None,
+    api_key_resolver: ApiKeyResolver | None = None,
+    cooldown_s: float = 30.0,
+    clock: Callable[[], float] | None = None,
+) -> CapabilityRouter:
+    """Build a multi-model ``CapabilityRouter`` pool for ``UI_GROUNDING`` with per-model RPD spillover."""
+    from ..providers.base import ModelCapability, ModelProvider
+    from ..providers.cli_agent_provider import CliAgentProvider
+    from ..providers.gemini_provider import GeminiProvider
+    from ..providers.openai_compat_provider import OpenAICompatProvider
+    from ..providers.router import CapabilityRouter
+    from ..runtime.budget import BudgetController
+
+    eff_budget = budget if budget is not None else BudgetController()
+    providers: list[ModelProvider] = []
+    grounding_caps = frozenset({ModelCapability.UI_GROUNDING})
+
+    for model_name in free_gemini_models:
+        providers.append(
+            GeminiProvider(
+                tier="free",
+                name=f"gemini_free_{model_name}",
+                capabilities=grounding_caps,
+                env_file=env_file,
+                usage_path=usage_path,
+                default_proxy=default_proxy,
+                api_key_resolver=api_key_resolver,
+                grounding_model=model_name,
+            )
+        )
+
+    for cfg in openai_compat_configs:
+        providers.append(OpenAICompatProvider(cfg))
+
+    if paid_gemini_model:
+        providers.append(
+            GeminiProvider(
+                tier="paid",
+                name=f"gemini_paid_{paid_gemini_model}",
+                capabilities=grounding_caps,
+                env_file=env_file,
+                usage_path=usage_path,
+                default_proxy=default_proxy,
+                api_key_resolver=api_key_resolver,
+                grounding_model=paid_gemini_model,
+            )
+        )
+
+    if cli_agent_config is not None:
+        providers.append(CliAgentProvider(cli_agent_config, clock=clock))
+
+    return CapabilityRouter(
+        providers,
+        budget=eff_budget,
+        cooldown_s=cooldown_s,
+        clock=clock,
+    )
 
 
 GroundingRouter = GroundingCascade
@@ -1548,7 +1932,9 @@ __all__ = [
     "RoboticsER2Client",
     "RoboticsER2Config",
     "SomBoxLike",
+    "build_grounding_provider_pool",
     "clamp_norm",
     "parse_deixis_output",
     "parse_robotics_er2_output",
+    "parse_vlm_grounding_output",
 ]

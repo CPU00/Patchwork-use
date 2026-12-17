@@ -1,0 +1,61 @@
+name: Skill Submission
+description: Propose or submit a new VerifiedSkill for the bundled skills_catalog/
+title: "[Skill]: "
+labels: ["skill-submission"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form to propose a reusable, parameterized `VerifiedSkill` for `skills_catalog/`.
+        All bundled skills must be generic, offline-verifiable, and free of private paths, credentials, or proprietary assets.
+
+  - type: input
+    id: skill_id
+    attributes:
+      label: Skill ID (`skill_id`)
+      description: Unique `snake_case` identifier (e.g. `desktop_save_as_document`).
+      placeholder: my_verified_skill_id
+    validations:
+      required: true
+
+  - type: input
+    id: app_scope
+    attributes:
+      label: Application Scope (`app_scope`)
+      description: Target application or domain scope (e.g. `desktop.generic`, `browser.generic`, `devtools.git`).
+      placeholder: desktop.generic
+    validations:
+      required: true
+
+  - type: textarea
+    id: parameters
+    attributes:
+      label: Parameters
+      description: List typed parameters, defaults, and constraints used by the parameterized skill.
+      placeholder: |
+        - `output_path` (str, required): Target file path inside the workspace.
+        - `overwrite` (bool, default: false): Whether to overwrite an existing file.
+    validations:
+      required: true
+
+  - type: textarea
+    id: postconditions
+    attributes:
+      label: "`OutcomeVerifier` Postconditions"
+      description: Describe the deterministic postconditions verified after execution (filesystem state, UI/DOM assertion, exit code, etc.).
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: verification
+    attributes:
+      label: Required Verification & Provenance Checks
+      options:
+        - label: Both `.skill.json` and `.maa.json` (MaaFramework Pipeline v2) exports are generated and valid.
+          required: true
+        - label: Deterministic offline provenance verification passes (`python -B -X utf8 examples/distill_catalog_suite.py` and `pytest`).
+          required: true
+        - label: The skill executes safely through `ActionGateway` with `dry_run_input=True` by default and passes Gate 0 `SecurityPolicyEngine`.
+          required: true
+        - label: Zero secrets, credentials, private local paths, or proprietary third-party data are included.
+          required: true

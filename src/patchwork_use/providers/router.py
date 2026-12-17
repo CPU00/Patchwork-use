@@ -9,6 +9,7 @@ from typing import Any
 
 from ..runtime.budget import BudgetController, TierName
 from .base import (
+    ModelCapability,
     ModelProvider,
     ProviderMetrics,
     ProviderRequest,
@@ -18,7 +19,16 @@ from .base import (
 )
 
 
-def _provider_model_key(provider: ModelProvider) -> str:
+def _provider_model_key(
+    provider: ModelProvider,
+    capability: ModelCapability | None = None,
+) -> str:
+    if capability is not None:
+        resolver = getattr(provider, "model_for_capability", None)
+        if callable(resolver):
+            resolved = resolver(capability)
+            if isinstance(resolved, str) and resolved.strip():
+                return resolved.strip()
     model = getattr(provider, "model", "")
     if isinstance(model, str) and model.strip():
         return model.strip()
@@ -70,8 +80,12 @@ class CapabilityRouter:
                 return self._tier_order.index(tier)
             except ValueError:
                 return len(self._tier_order)
-        # Default policy: local / free first -> paid fallback.
-        return 0 if tier in ("local", "free") else 1
+        # Default policy: local / free first -> paid -> fallback (e.g. opt-in CLI agent).
+        if tier in ("local", "free"):
+            return 0
+        if tier == "paid":
+            return 1
+        return 2
 
     def _select_candidates(
         self,
@@ -112,7 +126,7 @@ class CapabilityRouter:
             if self.budget is not None and not provider.is_local:
                 pref_tier: TierName = "paid" if provider.tier == "paid" else "free"
                 auth = self.budget.authorize_call(
-                    _provider_model_key(provider),
+                    _provider_model_key(provider, req.capability),
                     preferred_tier=pref_tier,
                     estimated_usd=est_cost,
                 )
@@ -136,7 +150,12 @@ class CapabilityRouter:
         eligible.sort(key=lambda item: item[0])
         return [provider for _, provider in eligible], skipped
 
-    def _record_budget_usage(self, provider: ModelProvider, resp: ProviderResponse) -> None:
+    def _record_budget_usage(
+        self,
+        provider: ModelProvider,
+        resp: ProviderResponse,
+        capability: ModelCapability | None = None,
+    ) -> None:
         if self.budget is None or provider.is_local:
             return
         if resp.tier_used not in ("free", "paid"):
@@ -149,7 +168,7 @@ class CapabilityRouter:
             out_tok = int(usage.get("output_tokens", usage.get("completion_tokens", 0)) or 0)
         tier_for_budget: TierName = "paid" if resp.tier_used == "paid" else "free"
         self.budget.record_usage(
-            resp.model or _provider_model_key(provider),
+            resp.model or _provider_model_key(provider, capability),
             tier_used=tier_for_budget,
             input_tokens=in_tok,
             output_tokens=out_tok,
@@ -184,7 +203,7 @@ class CapabilityRouter:
                 resp = ProviderResponse(
                     ok=False,
                     provider=provider.name,
-                    model=_provider_model_key(provider),
+                    model=_provider_model_key(provider, req.capability),
                     tier_used=provider.tier,
                     latency_ms=round(elapsed_ms, 2),
                     error=f"{type(exc).__name__}: {exc}",
@@ -201,7 +220,7 @@ class CapabilityRouter:
                     metrics.set_cooldown(self.cooldown_s, now_mono=self._clock())
 
             if resp.ok:
-                self._record_budget_usage(provider, resp)
+                self._record_budget_usage(provider, resp, req.capability)
                 return resp
 
             last_response = resp

@@ -1,8 +1,8 @@
 # Patchwork-Use
 
-> **异构编排胜过单一大模型堆砌 —— 让每个模型做自己最擅长的事。**
+> **面向 AI Agent 的通用计算机操作运行时 —— 探索 → 蒸馏 → 验证 → 重放（含故障恢复）。**
 
-[![Version: 0.1.2](https://img.shields.io/badge/version-0.1.2-informational.svg)](CHANGELOG.md)
+[![Version: 0.1.3](https://img.shields.io/badge/version-0.1.3-informational.svg)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776AB.svg)](https://www.python.org/)
 [![Topic: gemini](https://img.shields.io/badge/topic-gemini-4285F4.svg)](https://github.com/CPU00/Patchwork-Use)
@@ -11,7 +11,7 @@
 
 [English](README.md) | **简体中文** | [GitHub 仓库](https://github.com/CPU00/Patchwork-Use)
 
-**Patchwork-Use** 是一个异构多模型 Computer-Use 与多模态自动化质检编排框架。它不强迫单个笨重昂贵的 VLM 既轮询截图又硬点快捷键，而是将五个专精层编排在一起——融合连续视频流、亚秒级强类型路由、原生视频向量记忆、外科手术式空间定位与确定性本地执行器——默认 **0 GB 本地显存占用**、**全线 Free-First 优先**。
+*Patchwork-Use 是面向 AI Coding Agent、自动化 QA 流水线与桌面助手的通用 Computer-Use 中间层运行时。通过多模态 AI 探索陌生应用，将经验证的操作编译为可复用的 `$0` 本地确定性技能，并以代码级安全门禁、跨进程控制租约与崩溃恢复验证保障执行——让每一次昂贵的多模态探索，都永久降低未来操作计算机的成本。*
 
 ---
 
@@ -34,11 +34,11 @@
 
 ## 前置条件与全层可替换性
 
-### 最低门槛：只需 1 个 Google AI Studio 免费 API Key
+### 默认 Free-First 后端配置（仅需 1 个免费 API Key · 无供应商锁定）
 
-要跑通全部 4 层云端多模态模型，**最低只需要 1 个 Google AI Studio 免费 API Key**（`GEMINI_API_KEY_FREE` 或 `GEMINI_API_KEY`）。
+Patchwork-Use 通过 `CapabilityRouter` 实现供应商无关路由（支持 Gemini、OpenAI 兼容本地/云端接口、Anthropic 及本地 VLM）。开箱即用的 **默认 Free-First 后端配置** 采用 4 模型 Gemini 云端组合，**最低只需 1 个 Google AI Studio 免费 API Key**（`GEMINI_API_KEY_FREE` 或 `GEMINI_API_KEY`），且 **0 GB 本地显存占用**：
 
-- **全线 Free-First → Paid 自动回退**：4 个云端层默认全部先走 `GEMINI_API_KEY_FREE`。当某层遇到 HTTP `429` / 配额耗尽 / 限流错误时，自动平滑回退到可选的 `GEMINI_API_KEY_PAID`，并在用量日志中精确记录 `tier_used` 与 `fallback_reason`。
+- **全线 Free-First → Paid 自动回退**：在默认后端配置下，4 个云端层均优先走 `GEMINI_API_KEY_FREE`。当某层遇到 HTTP `429` / 配额耗尽 / 限流错误时，自动平滑回退到可选的 `GEMINI_API_KEY_PAID`（或已配置的 OpenAI 兼容 / 本地后端），并在用量日志中精确记录 `tier_used` 与 `fallback_reason`。
 - **硬美元熔断器**：内置 `CostGuard` 实时累计各层 Token 账单，默认施加 **`$2.00/会话`** 与 **`$10.00/日`** 硬顶熔断，杜绝无人值守脚本超支。
 - **零 Key 离线模式**：无需任何 API Key 即可离线运行状态机、干跑执行器、费用熔断与自定义适配器自检。
 
@@ -52,7 +52,7 @@
 | **Layer 1** | 快速强类型路由与批量视频 QA | `gemini-decision-2`（Mode A 单帧强类型 `noul`/`choice`/`score`；Mode B 单次 Prefill 15–100+ 视频断言） | Free **10K RPD** → Paid 回退 | 任意快速 VLM 或结构化输出分类器（Gemini Flash、Qwen-VL、本地分类器） |
 | **Layer 2** | 持久主动视觉观察器 | `gemini-4-live`（单条持久 WebSocket、`Proactive Video`、滑动窗口压缩、`GoAway` 断点续传、`NON_BLOCKING` 工具） | Free **UNLIMITED RPD** → Paid 回退 | 定时帧轮询观察器、OpenAI Realtime API 驱动 |
 | **Layer 3** | 多模态视频记忆与死循环检测 | `gemini-embedding-2`（原生 `<=120s` 视频 → 768 维 MRL 写入 SQLite `vector_memory.db`，`cosine >= 0.96` 告警） | Free **1K RPD** → Paid 回退 | CLIP / SigLIP / Jina-CLIP ＋ 关键帧抽样 |
-| **Layer 4** | 外科手术式空间定位 | `gemini-robotics-er-2-preview`（`0..1000` `[y, x]` 归一化坐标；**极度稀缺，仅留给新奇/动态 UI**） | Free **20 RPD** → Paid 回退 | 内置 OpenAI 兼容本地 VLM 回退（经 `llama-server` 运行 `Deixis` / `UI-TARS` / `Qwen2.5-VL`） |
+| **Layer 4** | 多级 L4 空间定位阶梯 | Tier 4b `SoMGridGrounder`（`gemini-decision-2` 10K RPD / `gemini-4-live` UNLIMITED RPD，SoM 标注框选 ＋ 两段 `4×4` 网格缩放）→ Tier 5a `CapabilityRouter` 多模型免费池（`gemini-robotics-er-2-preview` 20 RPD → `gemini-4-hydrogen` 20 RPD → OpenAI 兼容 VLM） | Free-First 多级阶梯 → Paid 回退 | Tier 6 本地 VLM（经 `llama-server` 运行 `Deixis` / `UI-TARS` / `Qwen2.5-VL`）＋ 可选低频 `CliAgentProvider`（`tier="fallback"`） |
 | **Layer 5** | 确定性执行织网（Actuation Fabric） | `Win32SendInputDriver`、`Win32DesktopAdapter`、`MaaFrameworkAdapter`、`PlaywrightAdapter`、`MacroGraph`、`HttpRpcAdapter` | 本地（`$0`） | 自定义 `SkillAdapter`、经 MaaFramework 接入 ADB / Linux / 手柄、外部 CV 守护进程 |
 
 > **Layer 4 黄金铁律**：绝不要把空间定位配额浪费在快捷键、固定弹窗或确定性流程上；只把 Layer 4 留给真正动态、新奇或未校准的 UI 目标。
@@ -104,19 +104,22 @@ flowchart LR
 
 ---
 
-## `v0.1.2` 沙漏型 Computer-Use 运行时
+## `v0.1.3` 沙漏型 Computer-Use 运行时
 
-在 4 层异构云端大脑与 `v0.1.0` Layer-5 执行织网（[RFC-001](docs/RFC-001-ACTUATION-FABRIC.md)）之上，**`v0.1.2`** 将 Patchwork-Use 全面升级为可持久化、供应商无关的 **沙漏型 Computer-Use 运行时（Hourglass Computer-Use Runtime）**：
+在 4 层异构云端大脑与 Layer-5 执行织网（[RFC-001](docs/RFC-001-ACTUATION-FABRIC.md)）之上，**`v0.1.3`** 交付了端到端闭环、供应商无关的 **沙漏型 Computer-Use 运行时（Hourglass Computer-Use Runtime）**：
 
-- **统一窄腰与安全防火墙（`core/gateway.py`、`core/policy.py`）**：所有执行动作（`SkillAdapter`、`MacroRunner`、`PlaywrightAdapter`、`gemini-4-live`、CLI 与 MCP）统一收敛至 `ActionGateway` + `ControlLease` + `WorldStateStore`，彻底消除双执行通路，并强制 **8 道硬门禁（Gate 0 `SecurityPolicyEngine` + 7 道运行时门禁**：前台窗口陈旧检测、超时截止、租约吊销、线程取消、模式锁、干跑保护与预算熔断），配合 `PerceptionConflictGuard` 拦截 UIA/DOM 与实时像素/OCR 冲突时的盲目点击。
-- **持久化运行时、统一预算与 MCP（`runtime/`、`agents/`、`cli.py`）**：
-  - SQLite WAL `EventStore` + `TaskEngine`（`Mission → Task → Step → Attempt`），支持崩溃恢复时的 `external_write` 对账（reconciliation），防止副作用步骤静默重复执行。
-  - 统一 `BudgetController` 协调全系统 Free/Paid 配额与美元熔断。
-  - **11 工具 stdio JSON-RPC 2.0 `PatchworkMcpServer`**（`patchwork-use mcp`），提供符合 Gemini CLI / Codex CLI 命名规范的下划线工具名（`computer_observe` .. `policy_inspect`，兼容旧版点号别名）+ `CodingAgentDelegate` + 机器可读 JSON CLI（`patchwork-use task|skill|incident ...`），让外部 Coding Agent 安全地观察、执行、运行技能并排障。
+- **默认闭环任务处理器与崩溃恢复对账（`runtime/`、`agents/`、`cli.py`）**：
+  - `bind_default_task_handlers` 开箱即用地将 `TaskEngine ↔ ActionGateway ↔ MCP/CLI` 贯通，并内置基于 `OutcomeVerifier` 的 `external_write` 崩溃恢复对账器，防止中断后的副作用步骤静默重复执行（由 `examples/mcp_crash_resume_e2e.py` 进行真实子进程重启 E2E 验证）。
+  - SQLite WAL `EventStore` + `TaskEngine`（`Mission → Task → Step → Attempt`）+ 统一 `BudgetController`。
+  - **11 工具 stdio JSON-RPC 2.0 `PatchworkMcpServer`**（`patchwork-use mcp`），提供符合 Gemini CLI / Codex CLI 命名规范的下划线工具名（`computer_observe` .. `policy_inspect`，兼容旧版点号别名）+ `CodingAgentDelegate` + 机器可读 JSON CLI（`patchwork-use task|skill|incident ...`）。
+- **跨进程桌面控制租约（`CrossProcessLeaseStore`）**：轻量级 SQLite WAL 租约存储，已接入 `ActionGateway` 与 `patchwork-use mcp`，防止并发 stdio MCP 客户端（`Codex` / `Gemini CLI` / `Claude Code`）争抢同一桌面的键鼠与前台窗口控制权。
+- **轻量稳定 8 动词公开 Python SDK（`PatchworkRuntime`）**：面向宿主程序的简洁门面接口（`observe`、`inspect`、`execute`、`verify`、`run_skill`、`submit_task`、`resume_task`、`cancel`），详见下方 Python 快速上手片段。
+- **统一窄腰与安全防火墙（`core/gateway.py`、`core/policy.py`）**：所有执行动作（`SkillAdapter`、`MacroRunner`、`PlaywrightAdapter`、`gemini-4-live`、CLI 与 MCP）统一收敛至 `ActionGateway` + `ControlLease` + `WorldStateStore`，强制 **8 道硬门禁（Gate 0 `SecurityPolicyEngine` + 7 道运行时门禁**：前台窗口陈旧检测、超时截止、租约吊销、线程取消、模式锁、干跑保护与预算熔断），配合 `PerceptionConflictGuard` 拦截 UIA/DOM 与实时像素/OCR 冲突时的盲目点击。
 - **可验证技能编译器、4 层记忆与内置 [`skills_catalog/`](skills_catalog/README.md)（`skills/`、`memory/`）**：
   - 两阶段技能蒸馏（`Explore → Candidate → OutcomeVerifier → Verified → $0 Replay → Single-Step Drift Self-Healing`），原生双向导出 MaaFramework Pipeline v2。
   - 4 层 `MemoryManager`（Working + Episodic + Semantic FTS5 + Procedural）配合 5 信号 `MultiSignalStuckDetector`。
   - 内置 **8 个已验证蒸馏技能**（[`skills_catalog/`](skills_catalog/README.md)：`desktop_save_as_document`、`browser_web_form_and_export`、`windows_app_launch_and_healthcheck`、`git_ci_build_verify_loop`、`excel_csv_table_cleanup_and_export`、`browser_download_and_pdf_archive`、`ide_search_replace_and_run_tests`、`desktop_batch_screenshot_and_archive`，均含 `.skill.json` + `.maa.json`），并附机器可读溯源记录（[`skills_catalog/records/`](skills_catalog/records/)）与 [`skills_catalog/DISTILLATION-LOG.md`](skills_catalog/DISTILLATION-LOG.md)。
+- **多级 L4 空间定位阶梯（`core/grounding.py`、`providers/`）**：通过 Tier 4b `SoMGridGrounder`（`gemini-decision-2` 10K RPD ＋ `gemini-4-live` UNLIMITED RPD，SoM 框选与两段 `4×4` 网格缩放）→ Tier 5a `CapabilityRouter` 多模型免费池（`gemini-robotics-er-2-preview` → `gemini-4-hydrogen` → `gemini-2.5-flash` → OpenAI 兼容 VLM）→ Tier 6 本地 `Deixis` → 可选低频 `CliAgentProvider`（`tier="fallback"`）突破单模型 20 RPD 天花板。
 - **供应商无关路由与实时控制（`providers/`、`perception/`、`capabilities/`）**：
   - `CapabilityRouter` 统一路由 Gemini Free/Paid、OpenAI 兼容本地/云端接口与 Anthropic，支持 `local_only` 隐私模式、`429` 冷却退避及副作用不可重试保护。
   - `AdaptiveFrameRouter`（三路扇出 + 环形缓冲 + 突发采样）与三通道 `InterruptionController`（`stop_speaking` / `stop_thinking` / `stop_acting` + `observe`/`coach`/`copilot`/`autopilot`/`teach` 交互模式）。
@@ -125,9 +128,9 @@ flowchart LR
 
 ---
 
-## 实测配额与延迟基准
+## 实测配额与延迟基准（默认 Gemini Free-First 后端配置）
 
-> 以下延迟为本机在 **720p@5fps** 滚动视频切片与硬件 H.264 编码下的实测参考值，实际数值会随网络环境与区域波动。
+> 以下延迟为 **默认 Gemini Free-First 后端配置** 在本机 **720p@5fps** 滚动视频切片与硬件 H.264 编码下的实测参考值，实际数值会随网络环境、区域及替换后的后端而变化。
 
 | 层级 | 模型 / 组件 | 路由策略 | 免费配额 / 参考单价 | 本机实测延迟 |
 |---|---|---|---|---|
@@ -199,9 +202,26 @@ python examples/distill_02_web_form_and_csv_export.py
 python examples/distill_03_mcp_agent_skill_workflow.py
 python examples/distill_catalog_suite.py
 python examples/mcp_closed_loop_live_probe.py
+python examples/mcp_crash_resume_e2e.py
 ```
 
-### 4. 接入本地 Coding Agent（MCP）
+### 4. Python SDK 快速上手（`PatchworkRuntime` 8 动词门面）
+
+```python
+from patchwork_use import PatchworkRuntime
+
+rt = PatchworkRuntime(dry_run=True)  # 默认安全干跑；内置 SQLite WAL 租约与 TaskEngine
+state = rt.observe()                 # 采集 WorldState 快照（窗口、焦点、模式）
+policy = rt.inspect()                # 检查 SecurityPolicyEngine 与当前租约状态
+res = rt.execute("click", x=640, y=360, reason="open_menu")
+check = rt.verify(conditions=[{"kind": "window_title_contains", "value": "Editor"}])
+skill_out = rt.run_skill("desktop_save_as_document", params={"filename": "report.txt"})
+task = rt.submit_task(goal="Export summary report", steps=[{"action": "save_as"}])
+resumed = rt.resume_task(task.task_id)  # 崩溃重启后自动对账 external_write 步骤
+rt.cancel(task.task_id)
+```
+
+### 5. 接入本地 Coding Agent（MCP）
 
 一行命令将 `patchwork-use mcp` 注册到 Gemini CLI 或 Codex CLI：
 
@@ -213,7 +233,7 @@ gemini mcp add -s user patchwork-use python -B -X utf8 -m patchwork_use.cli mcp
 codex mcp add patchwork-use -- python -B -X utf8 -m patchwork_use.cli mcp
 ```
 
-### 5. 检测云端 API 连通性（Free 层）
+### 6. 检测云端 API 连通性（Free 层）
 
 ```bash
 patchwork-use check-api --tier free
@@ -237,7 +257,7 @@ Patchwork-Use 将安全与可审计性内置为默认行为：
 
 ## 文档导航
 
-- [**更新日志（CHANGELOG.md）**](CHANGELOG.md) — `v0.1.0`、`v0.1.1` 与 `v0.1.2` 完整版本演进记录。
+- [**更新日志（CHANGELOG.md）**](CHANGELOG.md) — `v0.1.0` 至 `v0.1.3` 完整版本演进记录。
 - [**架构与协议规格（ARCHITECTURE.md）**](docs/ARCHITECTURE.md) — 沙漏型 `ActionGateway` 窄腰、五层管线、持久化 SQLite WAL `TaskEngine`、`CapabilityRouter`、`AdaptiveFrameRouter`、三通道 `InterruptionController`、四态仲裁器 FSM、`gemini-4-live` 协议避坑与 `patchwork.incident_bundle/v2` 结构。
 - [**适配器、能力包与遥测插件指南（ADAPTERS.md）**](docs/ADAPTERS.md) — 优先级 `CapabilityRegistry`（`P0 → P6`）、`CliCapabilityAdapter`、`DesktopUiaCapabilityAdapter`、`Win32SendInputDriver`、`MaaFrameworkAdapter`、`PlaywrightAdapter`、`MacroSkillAdapter`、`HttpRpcAdapter` 与 `TelemetryProvider`。
 - [**内置蒸馏技能目录（skills_catalog/）**](skills_catalog/README.md) 与 [**蒸馏溯源日志（DISTILLATION-LOG.md）**](skills_catalog/DISTILLATION-LOG.md) — 8 个已验证的参数化技能（`.skill.json` + MaaFramework `.maa.json`）、机器可读溯源记录（`skills_catalog/records/`）及 CLI / MCP 用法。
@@ -246,7 +266,7 @@ Patchwork-Use 将安全与可审计性内置为默认行为：
 - [**`v0.1.2` 架构评审复盘（REVIEW-RETROSPECTIVE-v0.1.2.md）**](docs/REVIEW-RETROSPECTIVE-v0.1.2.md) — 对照 Astra Low 与 Astra Ultra 双评审意见的逐项诚实核验清单（已交付 / 部分交付 / 主动延后）。
 - [**RFC-001：执行织网与技能蒸馏**](docs/RFC-001-ACTUATION-FABRIC.md) — Layer-5 执行织网架构规格。
 - [**可复用代理技能（SKILL.md）**](docs/SKILL.md) — 供 AI Coding Agent 直接挂载的 Computer-Use 质检、MCP 工作流与根因排障标准作业程序（SOP）。
-- [**开源协议（LICENSE）**](LICENSE) — MIT License。
+- **社区与治理**：[**贡献指南（CONTRIBUTING.md）**](CONTRIBUTING.md) · [**安全策略（SECURITY.md）**](SECURITY.md) · [**行为准则（CODE_OF_CONDUCT.md）**](CODE_OF_CONDUCT.md) · [**CI 工作流**](.github/workflows/ci.yml) · [**开源协议（MIT）**](LICENSE)。
 
 ---
 

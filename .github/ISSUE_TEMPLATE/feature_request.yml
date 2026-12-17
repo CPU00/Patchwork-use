@@ -1,0 +1,53 @@
+name: Feature Request
+description: Propose a new capability, ModelProvider, SkillAdapter, or architectural improvement
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: category
+    attributes:
+      label: Area
+      description: Which part of Patchwork-Use does this proposal target?
+      options:
+        - ModelProvider / CapabilityRouter
+        - SkillAdapter / CapabilityAdapter
+        - Distilled Skill / Skill Compiler
+        - Safety / Policy Gate / Arbitrator
+        - Runtime / Durable TaskEngine / Memory
+        - MCP Server / CLI
+        - Perception / Grounding
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem Statement
+      description: What workflow, bottleneck, or limitation are you trying to solve?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Capability / Provider / Adapter / Skill
+      description: Describe the desired interface, behavior, and how it fits the ActionGateway narrow waist and Free-first / 0-VRAM design.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered
+      description: Other approaches or existing adapters/skills you evaluated and why they were insufficient.
+    validations:
+      required: false
+
+  - type: textarea
+    id: safety_notes
+    attributes:
+      label: Safety & Offline Testability Notes
+      description: How should this feature behave under `dry_run_input=True` and offline unit tests?
+    validations:
+      required: false

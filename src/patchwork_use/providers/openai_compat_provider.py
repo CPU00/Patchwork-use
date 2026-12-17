@@ -16,6 +16,7 @@ import urllib.request
 
 from PIL import Image
 
+from ..core.grounding import parse_vlm_grounding_output
 from .base import (
     ModelCapability,
     ProviderRequest,
@@ -279,6 +280,29 @@ class OpenAICompatProvider:
                     ]
                     text = "\n".join(p for p in parts if p)
 
+        resp_data: dict[str, Any] = {"raw": payload, "usage": usage_dict}
+        if req.capability == ModelCapability.UI_GROUNDING:
+            raw_size = req.payload.get("image_size")
+            parsed_size: tuple[int, int] | None = None
+            if isinstance(raw_size, (list, tuple)) and len(raw_size) == 2:
+                try:
+                    parsed_size = (int(raw_size[0]), int(raw_size[1]))
+                except (TypeError, ValueError):
+                    parsed_size = None
+            elif isinstance(req.image, Image.Image):
+                parsed_size = req.image.size
+            parsed = parse_vlm_grounding_output(
+                text,
+                image_size=parsed_size,
+                latency_ms=elapsed_ms,
+                tier="capability_router",
+            )
+            resp_data["x_norm"] = parsed.x_norm
+            resp_data["y_norm"] = parsed.y_norm
+            resp_data["not_found"] = parsed.not_found
+            resp_data["grounding_ok"] = parsed.ok
+            resp_data["grounding_reason"] = parsed.reason
+
         return ProviderResponse(
             ok=True,
             provider=self.name,
@@ -286,7 +310,7 @@ class OpenAICompatProvider:
             tier_used=self.tier,
             latency_ms=round(elapsed_ms, 2),
             cost_usd=cost_usd,
-            data={"raw": payload, "usage": usage_dict},
+            data=resp_data,
             text=text,
             error="",
         )

@@ -16,8 +16,8 @@ This skill defines the standard operating procedure (SOP) for AI agents using **
    - All 4 cloud layers (`gemini-decision-2`, `gemini-4-live`, `gemini-embedding-2`, `gemini-robotics-er-2-preview`) must route Free-first → Paid fallback on `429`/quota exhaustion and log `tier_used` + `fallback_reason`.
    - Keep `CostGuard` active (`$2.00/session`, `$10.00/day` default caps).
 
-2. **Deterministic-First / Capability-Tier Discipline (`P0 → P6`)**
-   - `gemini-robotics-er-2-preview` Free tier is strictly limited (**20 RPD**).
+2. **Deterministic-First / Capability-Tier Discipline (`P0 → P6`) & Multi-Tier L4 Grounding Ladder**
+   - `gemini-robotics-er-2-preview` Free tier is strictly limited (**20 RPD**). To conserve it and break the 20 RPD ceiling, Layer 4 routes through the **Multi-Tier L4 Grounding Ladder**: Tier 4b `SoMGridGrounder` (`gemini-decision-2` 10K RPD / `gemini-4-live` UNLIMITED RPD via SoM box choice & 2-pass `4×4` grid zoom) → Tier 5a `CapabilityRouter` multi-model free pool (`gemini-robotics-er-2-preview` 20 RPD → `gemini-4-hydrogen` 20 RPD → OpenAI-compat VLMs) → Tier 6 local `Deixis` → opt-in low-frequency `CliAgentProvider` (`tier="fallback"`).
    - **Never burn spatial grounding calls** on tasks solvable at lower tiers: prefer `P0 API/CLI` (`CliCapabilityAdapter`) → `P1 Browser` (`PlaywrightAdapter`) → `P2 UIA` (`DesktopUiaCapabilityAdapter`) → `P3 Verified Skill` ([`skills_catalog/`](../skills_catalog/README.md) / `SkillExecutor`) → `P4 CV/OCR` before falling back to `P5 VLM` or `P6 SendInput`.
    - Route all actions through `ActionGateway` with an active `ControlLease` and verified `WorldStateStore` window focus.
 
@@ -26,7 +26,7 @@ This skill defines the standard operating procedure (SOP) for AI agents using **
    - Always keep `ActionGateway`, `InputMutex`, `InterruptionController` (`stop_speaking`/`stop_thinking`/`stop_acting`), and `KillSwitchMonitor` (`Esc×2` / physical mouse movement) enabled during live runs.
    - For multi-step unattended jobs, use `TaskEngine` + SQLite WAL `EventStore` with `external_write` reconcilers so crash-resume never silently double-executes side effects.
    - Open target SQLite databases strictly read-only (`?mode=ro` via `ReadOnlySqliteObserver`).
-   - External coding agents should connect via the 10-tool stdio MCP server (`patchwork-use mcp`) or JSON CLI (`patchwork-use task|skill|incident ...`) rather than invoking raw input drivers directly.
+   - External coding agents should connect via the **11-tool stdio MCP server** (`patchwork-use mcp`, exposing `computer_observe` .. `policy_inspect`) or JSON CLI (`patchwork-use task|skill|incident ...`) rather than invoking raw input drivers directly.
 
 ---
 
@@ -70,7 +70,7 @@ This skill defines the standard operating procedure (SOP) for AI agents using **
   - `MultiSignalStuckDetector` fuses 5 signals (visual stagnation, repeated actions, failure streaks, oscillation, timeout/no-progress) to classify stuck states before token budgets burn out.
 - **Recovery Protocol**:
   1. Freeze synthetic input via `InterruptionController.stop_acting()` and transition to `MODE_LIVE` (if recoverable via alternate navigation) or `MODE_REPAIR` (if blocked by a defect).
-  2. Emit `patchwork.incident_bundle/v2` (and inspect via `patchwork-use incident inspect` or MCP `incident.*` tools) before attempting any code fix.
+  2. Emit `patchwork.incident_bundle/v2` (and inspect via `patchwork-use incident inspect` or MCP `incident_inspect`) before attempting any code fix.
   3. **2-Attempt Cap**: Never loop infinitely on the same failing step. If 2 targeted repair-and-retest cycles fail on the same step, halt and escalate to the operator with the incident bundle.
 - **Post-Success Distillation**:
   - After a novel exploratory workflow succeeds, compile the recorded trajectory into a `VerifiedSkill` (`SkillCompiler` + `OutcomeVerifier`) so future runs replay at `$0` with single-step drift self-healing and optional MaaFramework `.maa.json` export.

@@ -25,7 +25,11 @@ import uuid
 
 from .adapters.base import AdapterEvent
 from .adapters.win32_desktop import Win32DesktopAdapter
-from .agents.mcp_server import PatchworkMcpServer, default_skills_catalog_dir
+from .agents.mcp_server import (
+    PatchworkMcpServer,
+    _DefaultCatalogSkillProvider,
+    default_skills_catalog_dir,
+)
 from .core.arbitrator import PatchworkArbitrator
 from .core.config import KeyTier, PatchworkConfig, StageMode
 from .core.cost_guard import CostGuard
@@ -34,6 +38,8 @@ from .core.stage_vdd import VddStageManager
 from .live.frame_pipeline import ReplayFrameSource, SyntheticFrameSource, prepare_jpeg_frame
 from .live.gemini_driver import GeminiLiveDriver
 from .live.prompts import build_tool_declarations
+from .runtime.cross_process_lease import CrossProcessLeaseStore
+from .runtime.default_handlers import bind_default_task_handlers
 from .runtime.task_engine import SideEffectKind, StepSpec, TaskEngine, TaskSpec, TaskStatus
 from .skills.compiler import SkillCompiler
 from .skills.schema import VerifiedSkill
@@ -334,21 +340,56 @@ def cmd_mcp(args: argparse.Namespace) -> int:
     dry_run = not bool(args.allow_live_input)
     db_path = Path(args.db) if args.db else _default_runtime_dir() / "tasks.db"
     inc_root = Path(args.incident_dir) if args.incident_dir else _default_runtime_dir() / "incidents"
-    with TaskEngine(db_path) as engine:
-        server = PatchworkMcpServer(
-            task_engine=engine,
-            incident_root=inc_root,
-            dry_run=dry_run,
-        )
-        server.serve_stdio()
+    xlease_store: CrossProcessLeaseStore | None = None
+    if str(db_path) != ":memory:":
+        xlease_store = CrossProcessLeaseStore(db_path.parent / "leases.db")
+    try:
+        gateway = ActionGateway(dry_run=dry_run, cross_process_lease=xlease_store)
+        with TaskEngine(db_path) as engine:
+            with PatchworkMcpServer(
+                gateway=gateway,
+                task_engine=engine,
+                incident_root=inc_root,
+                dry_run=dry_run,
+                cross_process_lease=xlease_store,
+            ) as server:
+                server.serve_stdio()
+    finally:
+        if xlease_store is not None:
+            xlease_store.close()
     return 0
 
 
 def cmd_task(args: argparse.Namespace) -> int:
     db_path = _resolve_db_path(args)
     action = str(args.task_cmd)
+    allow_live = bool(getattr(args, "allow_live_input", False)) or bool(
+        getattr(args, "allow_live_input_sub", False)
+    )
+    dry_run = not allow_live
 
     with TaskEngine(db_path) as engine:
+        if action in ("submit", "resume"):
+            gateway = ActionGateway(dry_run=dry_run)
+            adapter = Win32DesktopAdapter(dry_run=dry_run)
+            catalog_dir = default_skills_catalog_dir()
+            skill_provider: Any = None
+            if catalog_dir.is_dir():
+                skill_provider = _DefaultCatalogSkillProvider(
+                    catalog_dir=catalog_dir,
+                    registry_dir=db_path.parent / "skills_registry",
+                    adapter=adapter,
+                    gateway=gateway,
+                )
+            bind_default_task_handlers(
+                engine,
+                gateway,
+                adapter=adapter,
+                skill_provider=skill_provider,
+                dry_run=dry_run,
+                overwrite=False,
+            )
+
         if action == "submit":
             task_id = str(args.task_id or f"task_{uuid.uuid4().hex[:10]}")
             goal = str(args.goal).strip()
@@ -401,6 +442,8 @@ def cmd_task(args: argparse.Namespace) -> int:
                     metadata=metadata,
                 )
             )
+            if bool(getattr(args, "run_now", False)):
+                snap = engine.resume(task_id)
             print(json.dumps({"ok": True, "db": str(db_path), "task": snap.to_dict()}, indent=2, ensure_ascii=False))
             return 0
 
@@ -667,6 +710,11 @@ def main(argv: list[str] | None = None) -> int:
     # --- v0.2.0 Task subcommands ---
     p_task = sub.add_parser("task", help="Manage durable SQLite WAL tasks")
     p_task.add_argument("--db", default="", help="Path to SQLite WAL TaskEngine DB")
+    p_task.add_argument(
+        "--allow-live-input",
+        action="store_true",
+        help="Allow live side-effect execution (default dry-run)",
+    )
     task_sub = p_task.add_subparsers(dest="task_cmd", required=True)
 
     p_task_submit = task_sub.add_parser("submit", help="Submit a new durable task")
@@ -676,6 +724,13 @@ def main(argv: list[str] | None = None) -> int:
     p_task_submit.add_argument("--mission-id", default="default", help="Mission identifier")
     p_task_submit.add_argument("--steps-json", default="", help="Optional JSON array of step specs")
     p_task_submit.add_argument("--metadata-json", default="", help="Optional JSON object of metadata")
+    p_task_submit.add_argument("--run-now", action="store_true", help="Execute submitted task immediately")
+    p_task_submit.add_argument(
+        "--allow-live-input",
+        dest="allow_live_input_sub",
+        action="store_true",
+        help="Allow live side-effect execution (default dry-run)",
+    )
     p_task_submit.set_defaults(func=cmd_task)
 
     p_task_status = task_sub.add_parser("status", help="Query a single task status")
@@ -687,6 +742,12 @@ def main(argv: list[str] | None = None) -> int:
     p_task_resume.add_argument("--db", dest="db_sub", default="", help="Path to SQLite WAL TaskEngine DB")
     p_task_resume.add_argument("--task-id", required=True, help="Task ID to resume")
     p_task_resume.add_argument("--max-ticks", type=int, default=100)
+    p_task_resume.add_argument(
+        "--allow-live-input",
+        dest="allow_live_input_sub",
+        action="store_true",
+        help="Allow live side-effect execution (default dry-run)",
+    )
     p_task_resume.set_defaults(func=cmd_task)
 
     p_task_cancel = task_sub.add_parser("cancel", help="Cancel a task")

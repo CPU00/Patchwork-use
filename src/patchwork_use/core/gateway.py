@@ -15,11 +15,14 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 import threading
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Any
 import uuid
 
 from .cost_guard import CostGuard
 from .policy import ActionSideEffect, SecurityPolicyEngine, TrustLevel
+
+if TYPE_CHECKING:
+    from ..runtime.cross_process_lease import CrossProcessLeaseStore
 
 PRIORITY_EMERGENCY_STOP: int = 1000
 PRIORITY_HUMAN: int = 900
@@ -437,6 +440,8 @@ class ActionGateway:
         cost_guard: CostGuard | None = None,
         dry_run: bool = True,
         policy_engine: SecurityPolicyEngine | None = None,
+        cross_process_lease: CrossProcessLeaseStore | None = None,
+        lease_resource_key: str = "desktop_input",
     ) -> None:
         self.lease_manager: LeaseManager = lease_manager if lease_manager is not None else LeaseManager()
         self.world_state: WorldStateStore = (
@@ -446,6 +451,8 @@ class ActionGateway:
         self.policy_engine: SecurityPolicyEngine = (
             policy_engine if policy_engine is not None else SecurityPolicyEngine()
         )
+        self.cross_process_lease: CrossProcessLeaseStore | None = cross_process_lease
+        self.lease_resource_key: str = str(lease_resource_key)
         self.dry_run: bool = bool(dry_run)
         self._cancel_lock = threading.RLock()
         self._cancel_tokens: dict[str, threading.Event] = {}
@@ -565,8 +572,34 @@ class ActionGateway:
                     world_revision=snap.revision,
                 )
 
+        # 2.5 Cross-process lease / global takeover check
+        is_xlease = bool(intent.lease_id is not None and intent.lease_id.startswith("xlease_"))
+        if self.cross_process_lease is not None and intent.source not in ("human", "emergency_stop"):
+            if is_xlease:
+                x_valid, x_reason = self.cross_process_lease.validate(
+                    intent.lease_id,
+                    expected_epoch=intent.lease_epoch,
+                    resource_key=self.lease_resource_key,
+                )
+            else:
+                x_valid, x_reason = self.cross_process_lease.validate(
+                    None,
+                    resource_key=self.lease_resource_key,
+                )
+            if not x_valid:
+                return GatewayDecision(
+                    ok=False,
+                    executed=False,
+                    dry_run=bool(self.dry_run or intent.dry_run),
+                    blocked_reason=x_reason,
+                    detail={"ok": False, "reason": x_reason},
+                    action_id=intent.action_id,
+                    lease_epoch=epoch,
+                    world_revision=snap.revision,
+                )
+
         # 3. ControlLease check
-        if intent.lease_id is not None or intent.lease_epoch is not None:
+        if not is_xlease and (intent.lease_id is not None or intent.lease_epoch is not None):
             valid, lease_reason = self.lease_manager.is_valid(intent.lease_id, intent.lease_epoch)
             if not valid:
                 return GatewayDecision(

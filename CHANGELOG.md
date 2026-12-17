@@ -6,6 +6,34 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [0.1.3] — 2026-12-17
+
+**Multi-Model L4 Grounding Ladder, Closed-Loop Task/Crash-Resume Runtime, Cross-Process Desktop Lease, Thin 8-Verb Python SDK & Community Hygiene**
+
+### Added
+- **Multi-Model L4 Grounding Ladder (`core/grounding.py`, `providers/`)**:
+  - `SoMGridGrounder` breaking the single-model 20 RPD spatial-grounding ceiling via Set-of-Marks (SoM) labeled box selection and 2-pass `4×4` grid zoom backed by `gemini-decision-2` (10K RPD free) and `gemini-4-live` (UNLIMITED RPD free).
+  - Wired `CapabilityRouter` directly into `AutoCoordinateResolver` with a quota-aware per-model RPD pool cascading across `gemini-robotics-er-2-preview` → `gemini-4-hydrogen` → `gemini-2.5-flash` → `OpenAICompatProvider`, plus opt-in low-frequency `CliAgentProvider` (`tier="fallback"`).
+- **End-to-End Runtime Closure (`runtime/`, `agents/`, `cli.py`)**:
+  - Added `bind_default_task_handlers` wiring `TaskEngine ↔ ActionGateway ↔ MCP/CLI` out of the box with `OutcomeVerifier`-backed `external_write` reconcilers.
+  - Added `examples/mcp_crash_resume_e2e.py` exercising real subprocess crash-resume reconciliation over stdio MCP (wired into CI).
+- **Lightweight Cross-Process Desktop Control Lease (`core/gateway.py`, `agents/mcp_server.py`)**:
+  - Added SQLite WAL-backed `CrossProcessLeaseStore` wired into `ActionGateway` and `patchwork-use mcp` to prevent cursor/keyboard/window contention across concurrent stdio MCP clients (`Codex`, `Gemini CLI`, `Claude Code`).
+- **Thin Stable Public SDK Facade (`PatchworkRuntime`)**:
+  - Added the 8-verb public Python facade (`observe`, `inspect`, `execute`, `verify`, `run_skill`, `submit_task`, `resume_task`, `cancel`) providing a clean, stable entry point over the Hourglass Runtime.
+- **Automated Documentation Drift Gate & Open-Source Community Infrastructure**:
+  - Added `scripts/check_docs_drift.py` and `tests/test_docs_drift.py` enforcing version parity, relative markdown link integrity, active-doc drift hygiene, MCP tool/skill count parity, and zero-leak checks.
+  - Added `.github/workflows/ci.yml` (cross-OS Ubuntu/Windows × Python 3.12/3.13 matrix), GitHub Issue Forms, `.github/PULL_REQUEST_TEMPLATE.md`, `CONTRIBUTING.md`, `SECURITY.md`, and `CODE_OF_CONDUCT.md`.
+
+### Changed & Fixed
+- **Positioning Upgrade & Hypothesis Calibration (`README.md`, `README.zh-CN.md`, `docs/LANDSCAPE-AND-POSITIONING.md`)**:
+  - Upgraded bilingual `README` hero positioning to a general-purpose AI agent computer-use runtime (`Explore → Distill → Verify → Replay (+ Recovery)`) and framed the 4-model Gemini Free-First stack as the default free-first backend profile rather than vendor lock-in.
+  - Calibrated unbenchmarked quantitative and uniqueness claims (such as `80%–95%` cost reduction and `$0` replay targets) as architectural targets / pre-registered hypotheses pending empirical validation in `PatchworkBench v1` (`v0.2.0`).
+- **Documentation Drift Remediation**:
+  - Reconciled stale tool counts, skill counts, and outdated architecture descriptions across `docs/ARCHITECTURE.md`, `docs/SKILL.md`, `docs/LANDSCAPE-AND-POSITIONING.md`, `docs/REVIEW-RETROSPECTIVE-v0.1.2.md`, and `docs/RFC-001-ACTUATION-FABRIC.md`.
+
+---
+
 ## [0.1.2] — 2026-12-17
 
 **Hourglass Computer-Use Runtime, Code-Enforced Security Firewall, CLI-Verified MCP, 8 Distilled Skills with Provenance, Landscape & Pending Benchmark Blueprint**

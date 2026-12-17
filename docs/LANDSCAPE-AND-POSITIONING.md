@@ -1,8 +1,8 @@
 # Landscape Survey, Competitive Analysis & Strategic Positioning (`Patchwork-Use`)
 
 > **Date**: 2026-12-17  
-> **Baseline**: `Patchwork-Use v0.1.2` (`e3313d4`)  
-> **Purpose**: Ground `Patchwork-Use`'s ecological niche, product goal, long-term vision, and next-stage priorities in verified 2023–2026 academic literature and open-source ecosystems — explicitly separating **red ocean (do not compete head-on)** from **defensible white space**.
+> **Baseline**: `Patchwork-Use v0.1.3`  
+> **Purpose**: Ground `Patchwork-Use`'s ecological niche, product goal, long-term vision, and next-stage priorities in verified 2023–2026 academic literature and open-source ecosystems — explicitly separating **red ocean (do not compete head-on)** from **defensible white space** and **pre-registered hypotheses pending empirical validation**.
 
 ---
 
@@ -53,15 +53,15 @@
 
 ## 2. Brutally Honest Competitive Matrix
 
-| Capability | `Patchwork-Use v0.1.2` | `UFO2` / `UFO³` | `Agent S2/S3` | `trycua/cua` | `Stagehand` + `WALT` | `MaaFramework` + `MaaMCP` | `Windows-MCP` | `RouteLLM` / `Fugu` |
+| Capability | `Patchwork-Use v0.1.3` | `UFO2` / `UFO³` | `Agent S2/S3` | `trycua/cua` | `Stagehand` + `WALT` | `MaaFramework` + `MaaMCP` | `Windows-MCP` | `RouteLLM` / `Fugu` |
 |---|---|---|---|---|---|---|---|---|
-| **Horizontal multimodal capability routing (0 local VRAM, Free-first)** | **Yes (core)** | No | Partial (MoG) | No | No | No | No | Text/code only |
+| **Horizontal multimodal capability routing (0 local VRAM, Free-first default)** | **Yes (core)** | No | Partial (MoG) | No | No | No | No | Text/code only |
 | **Continuous video observation + batch video QA** | **Yes (core)** | No | No | No | No | No | No | No |
 | **Full desktop + non-DOM/canvas + browser coverage** | **Yes** | Windows-heavy | Yes | Yes (VM) | Web only | Yes (CV) | UIA only | No |
-| **Two-phase verified skill distillation → `$0` local macro** | **Yes (core)** | No | Text memory | No | Web only | Manual authoring | No | No |
+| **Two-phase verified skill distillation → `$0` steady-state local macro (target)** | **Yes (core)** | No | Text memory | No | Web only | Manual authoring | No | No |
 | **Single-step VLM drift self-healing on local macros** | **Yes (core)** | No | No | No | DOM only | No | No | No |
 | **Durable SQLite WAL task engine + crash reconciliation** | **Yes** | Partial | No (rollouts) | Sandbox only | No | No | Stateless | No |
-| **Stdio MCP Server for Coding Agents** | **Yes (10 tools)** | UFO³ | No | Yes | No | MaaMCP | Yes | No |
+| **Stdio MCP Server for Coding Agents** | **Yes (11 tools)** | UFO³ | No | Yes | No | MaaMCP | Yes | No |
 | **Real-world OSWorld / WAA benchmark proof** | **Not yet (gap!)** | Published | **72.6% OSWorld** | Eval hooks | WebBench | Community | No | Text benches |
 
 ---
@@ -77,16 +77,18 @@
 ### 3.2 Ecological Niche (生态位)
 > **"Stagehand + WALT for the entire desktop & non-DOM apps — a 0-VRAM, Free-First heterogeneous multimodal runtime that distills expensive VLM exploration into verified `$0` local UIA/CV/MaaFramework skills with single-step drift self-healing, exposed over durable SQLite WAL + MCP to any Coding Agent."**
 
-Three interlocking pillars that **no single existing open-source project combines**:
-1. **Horizontal Multimodal Specialist Orchestration (not 1D text routing):** Combines continuous video streaming (`Live`), fast typed routing & batch video QA (`Decision`), native video memory (`Embedding`), and surgical spatial pointing (`Robotics-ER` / local VLM) under quota-aware Free-first economics.
-2. **Compile-Once, Replay-at-`$0`, Self-Heal-on-Drift (`Verified Skill Compiler`):** Turns 20 RPD of free cloud grounding from "20 clicks" into "20 permanently learned, postcondition-verified local desktop/MaaFramework skills" that replay in `<5 ms` and auto-heal only the drifted step when UI changes.
-3. **Durable Execution + Code-Enforced Safety for Coding Agents (`ActionGateway` + `TaskEngine` + `MCP`):** Bridges the gap between stateless MCP wrappers (`Windows-MCP`, `MaaMCP`) and heavy VM best-of-N harnesses (`Agent S3`) — giving Claude Code / Codex / Antigravity a crash-recoverable, conflict-checked, `OS-Harm`-resistant desktop hand-and-eye runtime.
+Three interlocking pillars that `Patchwork-Use` combines into a single lightweight runtime (**ecological differentiation hypothesis**, based on our 2026 survey and subject to ongoing ecosystem tracking):
+1. **Horizontal Multimodal Specialist Orchestration (not 1D text routing):** Combines continuous video streaming (`Live`), fast typed routing & batch video QA (`Decision`), native video memory (`Embedding`), and surgical spatial pointing (`Robotics-ER` / local VLM) under quota-aware Free-first economics (default backend profile, swappable via `CapabilityRouter`).
+2. **Compile-Once, Replay-at-`$0`, Self-Heal-on-Drift (`Verified Skill Compiler` + Multi-Tier L4 Grounding Ladder):** Breaks the 20 RPD free grounding ceiling via `SoMGridGrounder` (`gemini-decision-2` 10K RPD / `gemini-4-live` UNLIMITED RPD) + `CapabilityRouter` multi-model pooling (`gemini-robotics-er-2-preview` → `gemini-4-hydrogen` → `gemini-2.5-flash` → OpenAI-compat VLMs → local `Deixis`), and compiles explored UI flows into permanently learned, postcondition-verified local desktop/MaaFramework skills designed for `$0` steady-state replay (with `<5 ms` component-level local FFT NCC anchor matching) and single-step auto-healing when UI drifts.
+3. **Durable Execution + Code-Enforced Safety for Coding Agents (`ActionGateway` + `TaskEngine` + `CrossProcessLeaseStore` + `MCP`):** Bridges the gap between stateless MCP wrappers (`Windows-MCP`, `MaaMCP`) and heavy VM best-of-N harnesses (`Agent S3`) — giving Claude Code / Codex / Gemini CLI a crash-recoverable, cross-process lease-coordinated, conflict-checked, `OS-Harm`-resistant desktop hand-and-eye runtime.
 
-### 3.3 North-Star Goal (目标 · 6–12 Months)
-Become the **default open-source "Explore → Distill → Verify → Replay" desktop execution runtime for local Coding Agents and unattended QA**, proven by reproducible public benchmarks showing:
-- **≥ 80–95% cloud API cost & latency reduction** from Run #1 (exploration) to Run #2–#N (distilled deterministic replay) on real desktop & non-DOM workflows;
-- **Zero silent false-passes & zero duplicate external writes** under fault-injection and process-crash recovery;
-- **Drop-in interoperability** with `MaaFramework`, `Playwright`, Windows UIA, `trycua/cua` sandboxes, and any MCP-capable Coding Agent.
+### 3.3 North-Star Goal & Pre-Registered Hypotheses (目标与待实测假设 · 6–12 Months)
+> **Calibration Note (`Status: Unbenchmarked`)**: The quantitative metrics below are **architectural targets and pre-registered hypotheses**, NOT measured benchmark results. Zero live `PatchworkBench v1` runs have been executed yet; all hypotheses are slated for empirical validation in `v0.2.0` per [BENCHMARK-DESIGN.md](BENCHMARK-DESIGN.md).
+
+Become the **default open-source "Explore → Distill → Verify → Replay (+ Recovery)" desktop execution runtime for local Coding Agents and unattended QA**, targeting empirical validation in `PatchworkBench v1` (`v0.2.0`) against three pre-registered hypotheses:
+- **Hypothesis H1 (Steady-State Cost & Latency Target)**: **≥ 80–95% cloud API cost & latency reduction** from Run #1 (exploration) to Run #2–#N (steady-state distilled deterministic replay, excluding drift-healing escalations) on real desktop & non-DOM workflows;
+- **Hypothesis H2 (Reliability & Crash-Recovery Target)**: **Zero silent false-passes & zero duplicate external writes** under fault-injection and process-crash recovery;
+- **Hypothesis H3 (Interoperability Target)**: **Drop-in interoperability** with `MaaFramework`, `Playwright`, Windows UIA, `trycua/cua` sandboxes, and any MCP-capable Coding Agent.
 
 ### 3.4 Long-Term Vision (愿景)
 > **Every expensive multimodal exploration should permanently lower the cost of future computer use.**  

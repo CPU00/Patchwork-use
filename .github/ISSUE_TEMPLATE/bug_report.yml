@@ -1,0 +1,93 @@
+name: Bug Report
+description: Report a bug, regression, or unexpected safety gate failure in Patchwork-Use
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! Please do **not** paste API keys, credentials, or private local file paths.
+        If this is a security vulnerability, please report it privately via **Security Advisories** (see `SECURITY.md`).
+
+  - type: input
+    id: os_version
+    attributes:
+      label: Operating System
+      description: OS and version (e.g. Windows 11 24H2, Ubuntu 24.04 LTS, macOS 15).
+      placeholder: Windows 11 24H2 / Ubuntu 24.04
+    validations:
+      required: true
+
+  - type: input
+    id: python_version
+    attributes:
+      label: Python Version
+      description: Output of `python --version` (Patchwork-Use requires Python 3.12+).
+      placeholder: Python 3.12.x / 3.13.x
+    validations:
+      required: true
+
+  - type: input
+    id: patchwork_version
+    attributes:
+      label: Patchwork-Use Version
+      description: Installed version or commit SHA (e.g. `0.1.2`).
+      placeholder: 0.1.2
+    validations:
+      required: true
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      description: Which subsystem is primarily affected?
+      options:
+        - ActionGateway / SecurityPolicyEngine
+        - Arbitrator FSM / TaskEngine / EventStore
+        - Providers / CapabilityRouter / BudgetController
+        - Perception / Capture / Video Pipeline
+        - Skills / OutcomeVerifier / skills_catalog
+        - Adapters / Actuation Fabric / MaaFramework
+        - MCP Server / CLI
+        - Documentation / Examples
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction Steps
+      description: Minimal commands, config, or snippet to reproduce the issue.
+      placeholder: |
+        1. Run `...`
+        2. Observe `...`
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected_vs_actual
+    attributes:
+      label: Expected vs. Actual Behavior
+      description: Describe what you expected to happen and what actually happened.
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or `incident_bundle` Summary
+      description: Relevant stack trace, CLI JSON output, or redacted `patchwork.incident_bundle/v2` summary.
+      render: text
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: dry_run_confirm
+    attributes:
+      label: Safety & Dry-Run Confirmation
+      options:
+        - label: I tested or confirmed whether this reproduces with `dry_run_input=True` (the default).
+          required: true
+        - label: I removed all API keys, tokens, credentials, and private personal paths from the report.
+          required: true

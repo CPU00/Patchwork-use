@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability Report (Private)
+    url: https://github.com/CPU00/Patchwork-Use/security/advisories/new
+    about: Report security vulnerabilities privately via GitHub Security Advisories (see SECURITY.md). Do not open public issues for exploits.
+  - name: GitHub Discussions
+    url: https://github.com/CPU00/Patchwork-Use/discussions
+    about: Ask questions, share architecture ideas, or discuss custom adapters and workflows with the community.

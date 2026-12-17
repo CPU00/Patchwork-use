@@ -1,8 +1,8 @@
 # Patchwork-Use
 
-> **Orchestration Beats Scale — Let Every Model Do What It Does Best.**
+> **A reliable computer-use runtime for AI agents — Explore → Distill → Verify → Replay (+ Recovery).**
 
-[![Version: 0.1.2](https://img.shields.io/badge/version-0.1.2-informational.svg)](CHANGELOG.md)
+[![Version: 0.1.3](https://img.shields.io/badge/version-0.1.3-informational.svg)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776AB.svg)](https://www.python.org/)
 [![Topic: gemini](https://img.shields.io/badge/topic-gemini-4285F4.svg)](https://github.com/CPU00/Patchwork-Use)
@@ -11,7 +11,7 @@
 
 **English** | [简体中文](README.zh-CN.md) | [GitHub Repository](https://github.com/CPU00/Patchwork-Use)
 
-**Patchwork-Use** is a heterogeneous, multi-model computer-use and multimodal QA orchestration framework. Instead of forcing one giant, slow VLM to do everything from polling screenshots to clicking fixed hotkeys, Patchwork-Use wires five specialized layers together—combining continuous video streaming, sub-second typed routing, native video embeddings, surgical spatial grounding, and deterministic local actuators—with **0 GB local VRAM** and **Free-tier-first** execution.
+*Patchwork-Use is a middle-layer computer-use execution runtime for AI coding agents, QA pipelines, and desktop assistants. Explore unfamiliar applications with multimodal AI, compile verified interactions into reusable `$0` local skills, and execute them with code-enforced safety gates, cross-process control leases, and crash-resumable verification — so every expensive multimodal exploration permanently lowers the cost of future computer use.*
 
 ---
 
@@ -34,11 +34,11 @@ Most computer-use agents follow a **monolithic screenshot-polling loop**: take a
 
 ## Prerequisites & Drop-In Substitutability
 
-### Minimum Requirement: Just 1 Free API Key
+### Default Free-First Backend Profile (Just 1 Free API Key — Zero Vendor Lock-In)
 
-To run the full 4-model cloud stack, **at minimum you only need ONE Google AI Studio Free API key** (`GEMINI_API_KEY_FREE` or `GEMINI_API_KEY`).
+Patchwork-Use is provider-agnostic via `CapabilityRouter` (Gemini, OpenAI-compatible local/cloud endpoints, Anthropic, and local VLMs). Out of the box, its **default free-first backend profile** uses the 4-model Gemini cloud stack, requiring **at minimum ONE Google AI Studio Free API key** (`GEMINI_API_KEY_FREE` or `GEMINI_API_KEY`) with **0 GB local VRAM**:
 
-- **Free-First with Automatic Paid Fallback**: All 4 cloud layers default to `GEMINI_API_KEY_FREE` first. If a tier hits HTTP `429` / quota exhaustion / transient tier limits, Patchwork-Use automatically falls back to an optional `GEMINI_API_KEY_PAID` key and logs `tier_used` + `fallback_reason`.
+- **Free-First with Automatic Paid Fallback**: In the default backend profile, all 4 cloud layers try `GEMINI_API_KEY_FREE` first. If a tier hits HTTP `429` / quota exhaustion / transient tier limits, Patchwork-Use automatically falls back to an optional `GEMINI_API_KEY_PAID` key (or configured OpenAI-compatible / local backends) and logs `tier_used` + `fallback_reason`.
 - **Hard Spend Circuit Breakers**: Built-in `CostGuard` enforces hard USD caps (**`$2.00/session`** and **`$10.00/day`** by default) so unattended runs can never burn through a budget.
 - **Zero-Key Offline Mode**: You can test the full state machine, dry-run actuator pipeline, cost guard, and adapter contracts completely offline with no API key.
 
@@ -52,7 +52,7 @@ Every layer sits behind a clean Python protocol/interface. Use the default Gemin
 | **Layer 1** | Fast Typed Router & Batch Video QA | `gemini-decision-2` (Mode A single-frame typed `noul`/`choice`/`score`; Mode B 1-prefill 15–100+ video assertions) | Free **10K RPD** → Paid fallback | Any fast VLM or structured-output classifier (Gemini Flash, Qwen-VL, local classifier) |
 | **Layer 2** | Persistent Proactive Observer | `gemini-4-live` (1 persistent WebSocket, `Proactive Video`, sliding-window compression, `GoAway` resumption, `NON_BLOCKING` tools) | Free **UNLIMITED RPD** → Paid fallback | Periodic frame-polling observer, OpenAI Realtime API driver |
 | **Layer 3** | Multimodal Video Memory & Stuck Detection | `gemini-embedding-2` (native `<=120s` video → 768-D MRL vectors in SQLite `vector_memory.db`, `cosine >= 0.96` stuck-loop trigger) | Free **1K RPD** → Paid fallback | CLIP / SigLIP / Jina-CLIP + keyframe sampling |
-| **Layer 4** | Surgical Spatial Grounding | `gemini-robotics-er-2-preview` (`0..1000` `[y, x]` coordinates; **conserve for novel/dynamic UI only**) | Free **20 RPD** → Paid fallback | Built-in OpenAI-compatible local VLM fallback (`Deixis` / `UI-TARS` / `Qwen2.5-VL` via `llama-server`) |
+| **Layer 4** | Multi-Tier L4 Grounding Ladder | Tier 4b `SoMGridGrounder` (`gemini-decision-2` 10K RPD / `gemini-4-live` UNLIMITED RPD via SoM box choice & 2-pass `4×4` grid zoom) → Tier 5a `CapabilityRouter` free pool (`gemini-robotics-er-2-preview` 20 RPD → `gemini-4-hydrogen` 20 RPD → OpenAI-compat VLMs) | Free-First multi-tier ladder → Paid fallback | Tier 6 local VLM (`Deixis` / `UI-TARS` / `Qwen2.5-VL` via `llama-server`) + opt-in low-frequency `CliAgentProvider` (`tier="fallback"`) |
 | **Layer 5** | Deterministic Actuators & Fabric | `Win32SendInputDriver`, `Win32DesktopAdapter`, `MaaFrameworkAdapter`, `PlaywrightAdapter`, `MacroGraph`, `HttpRpcAdapter` | Local (`$0`) | Custom `SkillAdapter`, ADB / Linux / Gamepad via MaaFramework, external CV daemons |
 
 > **Golden Rule for Layer 4**: Never waste spatial grounding calls on keyboard shortcuts, fixed layouts, or deterministic workflows. Reserve Layer 4 strictly for novel, dynamic, or uncalibrated UI elements.
@@ -104,19 +104,22 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full 4-state Arbitrator
 
 ---
 
-## `v0.1.2` Hourglass Computer-Use Runtime
+## `v0.1.3` Hourglass Computer-Use Runtime
 
-Building on the 4-tier heterogeneous cloud brain and `v0.1.0` Layer-5 Actuation Fabric ([RFC-001](docs/RFC-001-ACTUATION-FABRIC.md)), **`v0.1.2`** upgrades Patchwork-Use into a durable, vendor-agnostic **Hourglass Computer-Use Runtime**:
+Building on the 4-tier heterogeneous cloud brain and Layer-5 Actuation Fabric ([RFC-001](docs/RFC-001-ACTUATION-FABRIC.md)), **`v0.1.3`** delivers a closed-loop, vendor-agnostic **Hourglass Computer-Use Runtime**:
 
-- **Unified Narrow Waist & Security Firewall (`core/gateway.py`, `core/policy.py`)**: Every single action—whether from `SkillAdapter`, `MacroRunner`, `PlaywrightAdapter`, `gemini-4-live`, CLI, or MCP—now flows through `ActionGateway` + `ControlLease` + `WorldStateStore`. Eliminates dual execution paths and enforces **8 hard gates (Gate 0 `SecurityPolicyEngine` + 7 runtime gates**: stale foreground window, expired deadline, revoked lease, cancelled thread, mode lock, dry-run gate, and budget guard), paired with `PerceptionConflictGuard` to block blind actuation when UIA/DOM state conflicts with live pixels/OCR.
-- **Durable Runtime, Unified Budget & MCP (`runtime/`, `agents/`, `cli.py`)**:
-  - SQLite WAL `EventStore` + `TaskEngine` (`Mission → Task → Step → Attempt`) with crash-resume `external_write` reconciliation so interrupted side-effecting steps never silently double-execute.
-  - Unified `BudgetController` coordinating Free/Paid tier quotas and USD circuit breakers across all subsystems.
-  - **11-tool stdio JSON-RPC 2.0 `PatchworkMcpServer`** (`patchwork-use mcp`) with canonical underscore tool names (`computer_observe` .. `policy_inspect`, compliant with Gemini CLI / Codex CLI, plus backward-compatible dotted aliases) + `CodingAgentDelegate` + machine-readable JSON CLI (`patchwork-use task|skill|incident ...`) so external coding agents can observe, act, run skills, and triage incidents safely.
+- **Default Closed-Loop Task Handlers & Crash-Resume Reconciliation (`runtime/`, `agents/`, `cli.py`)**:
+  - `bind_default_task_handlers` wires `TaskEngine ↔ ActionGateway ↔ MCP/CLI` out of the box with `OutcomeVerifier`-backed `external_write` reconcilers so interrupted side-effecting steps never silently double-execute across restarts — verified end-to-end across real subprocess restarts in `examples/mcp_crash_resume_e2e.py`.
+  - SQLite WAL `EventStore` + `TaskEngine` (`Mission → Task → Step → Attempt`) + unified `BudgetController`.
+  - **11-tool stdio JSON-RPC 2.0 `PatchworkMcpServer`** (`patchwork-use mcp`) with canonical underscore tool names (`computer_observe` .. `policy_inspect`, compliant with Gemini CLI / Codex CLI, plus backward-compatible dotted aliases) + `CodingAgentDelegate` + machine-readable JSON CLI (`patchwork-use task|skill|incident ...`).
+- **Cross-Process Desktop Control Lease (`CrossProcessLeaseStore`)**: Lightweight SQLite WAL lease store wired into `ActionGateway` and `patchwork-use mcp`, preventing cursor, keyboard, and foreground-window contention across concurrent stdio MCP clients (`Codex`, `Gemini CLI`, `Claude Code`).
+- **Thin Stable 8-Verb Public Python SDK (`PatchworkRuntime`)**: Clean, stable Python facade (`observe`, `inspect`, `execute`, `verify`, `run_skill`, `submit_task`, `resume_task`, `cancel`) over the Hourglass Runtime — see the Python Quickstart below.
+- **Unified Narrow Waist & Security Firewall (`core/gateway.py`, `core/policy.py`)**: Every single action—whether from `SkillAdapter`, `MacroRunner`, `PlaywrightAdapter`, `gemini-4-live`, CLI, or MCP—flows through `ActionGateway` + `ControlLease` + `WorldStateStore`, enforcing **8 hard gates (Gate 0 `SecurityPolicyEngine` + 7 runtime gates**: stale foreground window, expired deadline, revoked lease, cancelled thread, mode lock, dry-run gate, and budget guard), paired with `PerceptionConflictGuard` to block blind actuation when UIA/DOM state conflicts with live pixels/OCR.
 - **Verified Skill Compiler, 4-Layer Memory & Bundled [`skills_catalog/`](skills_catalog/README.md) (`skills/`, `memory/`)**:
   - Two-phase skill distillation (`Explore → Candidate → OutcomeVerifier → Verified → $0 Replay → Single-Step Drift Self-Healing`) with bidirectional MaaFramework Pipeline v2 export.
   - 4-layer `MemoryManager` (Working + Episodic + Semantic FTS5 + Procedural) paired with 5-signal `MultiSignalStuckDetector`.
   - **8 verified distilled skills** in [`skills_catalog/`](skills_catalog/README.md) (`desktop_save_as_document`, `browser_web_form_and_export`, `windows_app_launch_and_healthcheck`, `git_ci_build_verify_loop`, `excel_csv_table_cleanup_and_export`, `browser_download_and_pdf_archive`, `ide_search_replace_and_run_tests`, `desktop_batch_screenshot_and_archive` — each with `.skill.json` + `.maa.json`), backed by machine-readable provenance in [`skills_catalog/records/`](skills_catalog/records/) and [`skills_catalog/DISTILLATION-LOG.md`](skills_catalog/DISTILLATION-LOG.md).
+- **Multi-Tier L4 Grounding Ladder (`core/grounding.py`, `providers/`)**: Breaks the 20 RPD spatial-grounding ceiling via Tier 4b `SoMGridGrounder` (`gemini-decision-2` 10K RPD + `gemini-4-live` UNLIMITED RPD via SoM box choice & 2-pass `4×4` grid zoom) → Tier 5a `CapabilityRouter` multi-model free pool (`gemini-robotics-er-2-preview` → `gemini-4-hydrogen` → `gemini-2.5-flash` → OpenAI-compat VLMs) → Tier 6 local `Deixis` → opt-in low-frequency `CliAgentProvider` (`tier="fallback"`).
 - **Provider-Agnostic Routing & Real-Time Control (`providers/`, `perception/`, `capabilities/`)**:
   - `CapabilityRouter` across Gemini Free/Paid, OpenAI-compatible local/cloud endpoints, and Anthropic — with `local_only` privacy mode, HTTP `429` cooldown, and strict side-effect non-retry.
   - `AdaptiveFrameRouter` (3-way fan-out + ring buffer + burst sampling) and 3-channel `InterruptionController` (`stop_speaking` / `stop_thinking` / `stop_acting` + `observe`/`coach`/`copilot`/`autopilot`/`teach` interaction modes).
@@ -125,9 +128,9 @@ Building on the 4-tier heterogeneous cloud brain and `v0.1.0` Layer-5 Actuation 
 
 ---
 
-## Empirical Quota & Latency Benchmarks
+## Empirical Quota & Latency Benchmarks (Default Gemini Free-First Profile)
 
-> Measured locally on **720p@5fps** rolling video clips over standard broadband with hardware H.264 encoding. Actual latencies vary by region and network conditions.
+> Reference measurements for the **default Gemini Free-First backend profile** on **720p@5fps** rolling video clips over standard broadband with hardware H.264 encoding. Actual latencies vary by region, network conditions, and substituted providers.
 
 | Layer | Model / Component | Routing Policy | Free Quota / Reference Cost | Empirical Local Latency |
 |---|---|---|---|---|
@@ -199,9 +202,26 @@ python examples/distill_02_web_form_and_csv_export.py
 python examples/distill_03_mcp_agent_skill_workflow.py
 python examples/distill_catalog_suite.py
 python examples/mcp_closed_loop_live_probe.py
+python examples/mcp_crash_resume_e2e.py
 ```
 
-### 4. Connect to Local Coding Agents (MCP)
+### 4. Python SDK Quickstart (`PatchworkRuntime` 8-Verb Facade)
+
+```python
+from patchwork_use import PatchworkRuntime
+
+rt = PatchworkRuntime(dry_run=True)  # safe by default; SQLite WAL lease + TaskEngine
+state = rt.observe()                 # snapshot WorldState (window, focus, mode)
+policy = rt.inspect()                # inspect SecurityPolicyEngine & active leases
+res = rt.execute("click", x=640, y=360, reason="open_menu")
+check = rt.verify(conditions=[{"kind": "window_title_contains", "value": "Editor"}])
+skill_out = rt.run_skill("desktop_save_as_document", params={"filename": "report.txt"})
+task = rt.submit_task(goal="Export summary report", steps=[{"action": "save_as"}])
+resumed = rt.resume_task(task.task_id)  # reconciles external_write steps after crash
+rt.cancel(task.task_id)
+```
+
+### 5. Connect to Local Coding Agents (MCP)
 
 Register `patchwork-use mcp` directly with Gemini CLI or Codex CLI in one command:
 
@@ -213,7 +233,7 @@ gemini mcp add -s user patchwork-use python -B -X utf8 -m patchwork_use.cli mcp
 codex mcp add patchwork-use -- python -B -X utf8 -m patchwork_use.cli mcp
 ```
 
-### 5. Verify Cloud API Connectivity (Free Tier)
+### 6. Verify Cloud API Connectivity (Free Tier)
 
 ```bash
 patchwork-use check-api --tier free
@@ -237,7 +257,7 @@ Patchwork-Use is designed for safe, auditable automation by default:
 
 ## Documentation
 
-- [**Changelog (`CHANGELOG.md`)**](CHANGELOG.md) — Release history for `v0.1.0`, `v0.1.1`, and `v0.1.2`.
+- [**Changelog (`CHANGELOG.md`)**](CHANGELOG.md) — Release history for `v0.1.0` through `v0.1.3`.
 - [**Architecture & Protocol Guide**](docs/ARCHITECTURE.md) — Hourglass `ActionGateway` narrow waist, 5-layer pipeline, durable SQLite WAL `TaskEngine`, `CapabilityRouter`, `AdaptiveFrameRouter`, 3-channel `InterruptionController`, 4-state Arbitrator FSM, `gemini-4-live` WebSocket notes, and `patchwork.incident_bundle/v2`.
 - [**Adapter, Capability & Telemetry Guide**](docs/ADAPTERS.md) — Priority-ordered `CapabilityRegistry` (`P0 → P6`), `CliCapabilityAdapter`, `DesktopUiaCapabilityAdapter`, `Win32SendInputDriver`, `MaaFrameworkAdapter`, `PlaywrightAdapter`, `MacroSkillAdapter`, `HttpRpcAdapter`, and `TelemetryProvider`.
 - [**Bundled Distilled Skills Catalog (`skills_catalog/`)**](skills_catalog/README.md) & [**Distillation Provenance Log**](skills_catalog/DISTILLATION-LOG.md) — 8 verified parameterized skills (`.skill.json` + MaaFramework `.maa.json`) with machine-readable provenance records (`skills_catalog/records/`) and CLI/MCP usage.
@@ -246,7 +266,7 @@ Patchwork-Use is designed for safe, auditable automation by default:
 - [**`v0.1.2` Review Retrospective**](docs/REVIEW-RETROSPECTIVE-v0.1.2.md) — Honest, evidence-backed point-by-point scorecard against the Astra Low & Astra Ultra architecture reviews (shipped vs. partially shipped vs. intentionally deferred).
 - [**RFC-001: Actuation Fabric & Skill Distillation**](docs/RFC-001-ACTUATION-FABRIC.md) — Design and implementation spec for the Layer-5 Actuation Fabric.
 - [**Reusable Agent Skill (`SKILL.md`)**](docs/SKILL.md) — Drop-in SOP for AI coding agents running autonomous computer-use QA, MCP workflows, and root-cause triage.
-- [**License**](LICENSE) — MIT License.
+- **Community & Governance**: [**Contributing Guide**](CONTRIBUTING.md) · [**Security Policy**](SECURITY.md) · [**Code of Conduct**](CODE_OF_CONDUCT.md) · [**CI Workflow**](.github/workflows/ci.yml) · [**License (MIT)**](LICENSE).
 
 ---
 

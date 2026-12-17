@@ -80,6 +80,18 @@ DEFAULT_MODEL_QUOTA_POLICIES: dict[str, ModelQuotaPolicy] = {
         input_usd_per_1m=0.30,
         output_usd_per_1m=1.20,
     ),
+    "gemini-4-hydrogen": ModelQuotaPolicy(
+        model="gemini-4-hydrogen",
+        free_rpd_limit=20,
+        input_usd_per_1m=0.35,
+        output_usd_per_1m=1.40,
+    ),
+    "gemini-2.5-flash": ModelQuotaPolicy(
+        model="gemini-2.5-flash",
+        free_rpd_limit=250,
+        input_usd_per_1m=0.15,
+        output_usd_per_1m=0.60,
+    ),
 }
 
 
