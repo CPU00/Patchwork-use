@@ -1,0 +1,82 @@
+{
+  "skill_id": "browser_web_form_and_export",
+  "app_scope": "browser",
+  "execution_env": "deterministic_offline_sandbox",
+  "live_cloud_run": false,
+  "reproduce_command": "python -B -X utf8 examples/distill_catalog_suite.py",
+  "exploration_trace": [
+    {
+      "step_id": "navigate_report_page",
+      "action": "navigate",
+      "target_id": null,
+      "resolvers_captured": [],
+      "used_cloud_grounding": false
+    },
+    {
+      "step_id": "fill_query_input",
+      "action": "fill_selector",
+      "target_id": "report_query_input",
+      "resolvers_captured": [
+        "dom",
+        "template",
+        "ocr",
+        "vision_grounding"
+      ],
+      "used_cloud_grounding": true
+    },
+    {
+      "step_id": "click_export_csv",
+      "action": "click_selector",
+      "target_id": "export_csv_button",
+      "resolvers_captured": [
+        "dom",
+        "template",
+        "ocr",
+        "vision_grounding"
+      ],
+      "used_cloud_grounding": true
+    }
+  ],
+  "compilation": {
+    "parameter_names": [
+      "report_url",
+      "query",
+      "output_csv_path",
+      "expected_columns"
+    ],
+    "template_patches_cropped": 2,
+    "maa_node_count": 3,
+    "maa_node_names": [
+      "navigate_report_page",
+      "fill_query_input",
+      "click_export_csv"
+    ]
+  },
+  "verification_gate": {
+    "negative_probe": {
+      "ok": false,
+      "status_remained": "candidate",
+      "failed_kinds": [
+        "file_exists",
+        "csv_columns"
+      ]
+    },
+    "positive_probe": {
+      "ok": true,
+      "promoted_status": "verified",
+      "passed_kinds": [
+        "file_exists",
+        "csv_columns"
+      ]
+    }
+  },
+  "replay_amortization": {
+    "cloud_calls_explore": 2,
+    "cloud_calls_replay": 0,
+    "deterministic_execution_ratio_replay": 1.0,
+    "drift_injected_step": "click_export_csv",
+    "self_heal_cloud_calls": 1,
+    "self_healed_version": 2,
+    "post_heal_cloud_calls": 0
+  }
+}

@@ -1,0 +1,145 @@
+{
+  "focus_capture_window": {
+    "recognition": "Or",
+    "any_of": [
+      {
+        "recognition": "Custom",
+        "custom_recognition": "uia",
+        "custom_recognition_param": {
+          "name": "Document Viewer",
+          "control_type": "Window"
+        }
+      },
+      {
+        "recognition": "TemplateMatch",
+        "template": [
+          "templates/capture_target_window.png"
+        ],
+        "threshold": 0.82
+      },
+      {
+        "recognition": "OCR",
+        "expected": [
+          "Document Viewer"
+        ]
+      },
+      {
+        "recognition": "Custom",
+        "custom_recognition": "PatchworkGrounding",
+        "custom_recognition_param": {
+          "description": "Desktop window titlebar matching Document Viewer",
+          "x_norm": 500,
+          "y_norm": 40
+        }
+      }
+    ],
+    "action": "Custom",
+    "custom_action": "focus_window",
+    "custom_action_param": {
+      "window_title": "Document Viewer"
+    },
+    "wait_freezes": {
+      "time": 250
+    },
+    "next": [
+      "scroll_and_capture_frame"
+    ],
+    "interrupt": [
+      "dismiss_notification_toast"
+    ],
+    "timeout": 8000
+  },
+  "scroll_and_capture_frame": {
+    "recognition": "Or",
+    "any_of": [
+      {
+        "recognition": "Custom",
+        "custom_recognition": "uia",
+        "custom_recognition_param": {
+          "name": "Next Page",
+          "control_type": "Button",
+          "automation_id": "btn_next_page"
+        }
+      },
+      {
+        "recognition": "TemplateMatch",
+        "template": [
+          "templates/next_page_capture_btn.png"
+        ],
+        "threshold": 0.84
+      },
+      {
+        "recognition": "OCR",
+        "expected": [
+          "Next Page",
+          "Capture"
+        ]
+      },
+      {
+        "recognition": "Custom",
+        "custom_recognition": "PatchworkGrounding",
+        "custom_recognition_param": {
+          "description": "Next Page navigation button at the bottom of the viewer viewport",
+          "x_norm": 680,
+          "y_norm": 860
+        }
+      }
+    ],
+    "action": "Click",
+    "wait_freezes": {
+      "time": 300
+    },
+    "next": [
+      "save_archive_manifest"
+    ],
+    "interrupt": [
+      "dismiss_notification_toast"
+    ],
+    "timeout": 8000
+  },
+  "save_archive_manifest": {
+    "recognition": "Or",
+    "any_of": [
+      {
+        "recognition": "Custom",
+        "custom_recognition": "uia",
+        "custom_recognition_param": {
+          "name": "Save Manifest",
+          "control_type": "Button",
+          "automation_id": "btn_save_manifest"
+        }
+      },
+      {
+        "recognition": "TemplateMatch",
+        "template": [
+          "templates/save_manifest_btn.png"
+        ],
+        "threshold": 0.84
+      },
+      {
+        "recognition": "OCR",
+        "expected": [
+          "Save Manifest",
+          "Archive"
+        ]
+      },
+      {
+        "recognition": "Custom",
+        "custom_recognition": "PatchworkGrounding",
+        "custom_recognition_param": {
+          "description": "Save Manifest button on the right side of the capture toolbar",
+          "x_norm": 840,
+          "y_norm": 860
+        }
+      }
+    ],
+    "action": "Click",
+    "wait_freezes": {
+      "time": 200
+    },
+    "interrupt": [
+      "confirm_overwrite_dialog"
+    ],
+    "timeout": 6000
+  }
+}

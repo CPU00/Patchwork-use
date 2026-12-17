@@ -1,0 +1,114 @@
+{
+  "focus_ide_workspace": {
+    "recognition": "Or",
+    "any_of": [
+      {
+        "recognition": "Custom",
+        "custom_recognition": "uia",
+        "custom_recognition_param": {
+          "name": "Workspace IDE",
+          "control_type": "Window"
+        }
+      },
+      {
+        "recognition": "TemplateMatch",
+        "template": [
+          "templates/ide_workspace_window.png"
+        ],
+        "threshold": 0.82
+      },
+      {
+        "recognition": "OCR",
+        "expected": [
+          "Workspace IDE"
+        ]
+      },
+      {
+        "recognition": "Custom",
+        "custom_recognition": "PatchworkGrounding",
+        "custom_recognition_param": {
+          "description": "IDE workspace titlebar matching Workspace IDE",
+          "x_norm": 500,
+          "y_norm": 45
+        }
+      }
+    ],
+    "action": "Custom",
+    "custom_action": "focus_window",
+    "custom_action_param": {
+      "window_title": "Workspace IDE"
+    },
+    "wait_freezes": {
+      "time": 250
+    },
+    "next": [
+      "execute_search_replace"
+    ],
+    "interrupt": [
+      "dismiss_ide_update_toast"
+    ],
+    "timeout": 8000
+  },
+  "execute_search_replace": {
+    "recognition": "Or",
+    "any_of": [
+      {
+        "recognition": "Custom",
+        "custom_recognition": "uia",
+        "custom_recognition_param": {
+          "name": "Replace All",
+          "control_type": "Button",
+          "automation_id": "ide_replace_all_btn"
+        }
+      },
+      {
+        "recognition": "TemplateMatch",
+        "template": [
+          "templates/ide_search_replace_panel.png"
+        ],
+        "threshold": 0.84
+      },
+      {
+        "recognition": "OCR",
+        "expected": [
+          "Replace All",
+          "Search and Replace"
+        ]
+      },
+      {
+        "recognition": "Custom",
+        "custom_recognition": "PatchworkGrounding",
+        "custom_recognition_param": {
+          "description": "Search and Replace sidebar input and Replace All button",
+          "x_norm": 240,
+          "y_norm": 260
+        }
+      }
+    ],
+    "action": "InputText",
+    "input_text": "",
+    "wait_freezes": {
+      "time": 200
+    },
+    "next": [
+      "run_tests_and_emit_report"
+    ],
+    "interrupt": [
+      "confirm_replace_all_dialog"
+    ],
+    "timeout": 8000
+  },
+  "run_tests_and_emit_report": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "terminal.run",
+    "custom_action_param": {
+      "command": "pytest -q",
+      "report_json_path": "${report_json_path}"
+    },
+    "interrupt": [
+      "emit_incident_and_delegate"
+    ],
+    "timeout": 60000
+  }
+}

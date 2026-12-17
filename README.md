@@ -2,6 +2,7 @@
 
 > **Orchestration Beats Scale — Let Every Model Do What It Does Best.**
 
+[![Version: 0.1.2](https://img.shields.io/badge/version-0.1.2-informational.svg)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776AB.svg)](https://www.python.org/)
 [![Topic: gemini](https://img.shields.io/badge/topic-gemini-4285F4.svg)](https://github.com/CPU00/Patchwork-Use)
@@ -107,15 +108,15 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full 4-state Arbitrator
 
 Building on the 4-tier heterogeneous cloud brain and `v0.1.0` Layer-5 Actuation Fabric ([RFC-001](docs/RFC-001-ACTUATION-FABRIC.md)), **`v0.1.2`** upgrades Patchwork-Use into a durable, vendor-agnostic **Hourglass Computer-Use Runtime**:
 
-- **Unified Narrow Waist (`core/gateway.py`)**: Every single action—whether from `SkillAdapter`, `MacroRunner`, `PlaywrightAdapter`, `gemini-4-live`, CLI, or MCP—now flows through `ActionGateway` + `ControlLease` + `WorldStateStore`. Eliminates dual execution paths and enforces 7 hard gates (stale foreground window, expired deadline, revoked lease, cancelled thread, mode lock, dry-run gate, and budget guard).
+- **Unified Narrow Waist & Security Firewall (`core/gateway.py`, `core/policy.py`)**: Every single action—whether from `SkillAdapter`, `MacroRunner`, `PlaywrightAdapter`, `gemini-4-live`, CLI, or MCP—now flows through `ActionGateway` + `ControlLease` + `WorldStateStore`. Eliminates dual execution paths and enforces **8 hard gates (Gate 0 `SecurityPolicyEngine` + 7 runtime gates**: stale foreground window, expired deadline, revoked lease, cancelled thread, mode lock, dry-run gate, and budget guard), paired with `PerceptionConflictGuard` to block blind actuation when UIA/DOM state conflicts with live pixels/OCR.
 - **Durable Runtime, Unified Budget & MCP (`runtime/`, `agents/`, `cli.py`)**:
   - SQLite WAL `EventStore` + `TaskEngine` (`Mission → Task → Step → Attempt`) with crash-resume `external_write` reconciliation so interrupted side-effecting steps never silently double-execute.
   - Unified `BudgetController` coordinating Free/Paid tier quotas and USD circuit breakers across all subsystems.
-  - **10-tool stdio JSON-RPC 2.0 `PatchworkMcpServer`** (`patchwork-use mcp`) + `CodingAgentDelegate` + machine-readable JSON CLI (`patchwork-use task|skill|incident ...`) so external coding agents can observe, act, run skills, and triage incidents safely.
+  - **11-tool stdio JSON-RPC 2.0 `PatchworkMcpServer`** (`patchwork-use mcp`) with canonical underscore tool names (`computer_observe` .. `policy_inspect`, compliant with Gemini CLI / Codex CLI, plus backward-compatible dotted aliases) + `CodingAgentDelegate` + machine-readable JSON CLI (`patchwork-use task|skill|incident ...`) so external coding agents can observe, act, run skills, and triage incidents safely.
 - **Verified Skill Compiler, 4-Layer Memory & Bundled [`skills_catalog/`](skills_catalog/README.md) (`skills/`, `memory/`)**:
   - Two-phase skill distillation (`Explore → Candidate → OutcomeVerifier → Verified → $0 Replay → Single-Step Drift Self-Healing`) with bidirectional MaaFramework Pipeline v2 export.
   - 4-layer `MemoryManager` (Working + Episodic + Semantic FTS5 + Procedural) paired with 5-signal `MultiSignalStuckDetector`.
-  - **4 ready-to-use distilled skills** in [`skills_catalog/`](skills_catalog/README.md) (`desktop_save_as_document`, `browser_web_form_and_export`, `windows_app_launch_and_healthcheck`, `git_ci_build_verify_loop` — each with `.skill.json` + `.maa.json`) and **3 runnable distillation examples** (`examples/distill_01..03_*.py`).
+  - **8 verified distilled skills** in [`skills_catalog/`](skills_catalog/README.md) (`desktop_save_as_document`, `browser_web_form_and_export`, `windows_app_launch_and_healthcheck`, `git_ci_build_verify_loop`, `excel_csv_table_cleanup_and_export`, `browser_download_and_pdf_archive`, `ide_search_replace_and_run_tests`, `desktop_batch_screenshot_and_archive` — each with `.skill.json` + `.maa.json`), backed by machine-readable provenance in [`skills_catalog/records/`](skills_catalog/records/) and [`skills_catalog/DISTILLATION-LOG.md`](skills_catalog/DISTILLATION-LOG.md).
 - **Provider-Agnostic Routing & Real-Time Control (`providers/`, `perception/`, `capabilities/`)**:
   - `CapabilityRouter` across Gemini Free/Paid, OpenAI-compatible local/cloud endpoints, and Anthropic — with `local_only` privacy mode, HTTP `429` cooldown, and strict side-effect non-retry.
   - `AdaptiveFrameRouter` (3-way fan-out + ring buffer + burst sampling) and 3-channel `InterruptionController` (`stop_speaking` / `stop_thinking` / `stop_acting` + `observe`/`coach`/`copilot`/`autopilot`/`teach` interaction modes).
@@ -187,18 +188,32 @@ Verify the installation, Arbitrator FSM, safety guards, and custom adapters with
 patchwork-use dry-run
 patchwork-use selftest
 patchwork-use skill list
-patchwork-use mcp  # 10-tool stdio JSON-RPC 2.0 MCP server
+patchwork-use mcp  # 11-tool stdio JSON-RPC 2.0 MCP server
 
-# Runnable offline & distillation examples
+# Runnable offline, distillation & live MCP closed-loop examples
 python examples/minimal_dry_run.py
 python examples/custom_adapter_demo.py
 python examples/actuation_fabric_demo.py
 python examples/distill_01_explore_to_verified_skill.py
 python examples/distill_02_web_form_and_csv_export.py
 python examples/distill_03_mcp_agent_skill_workflow.py
+python examples/distill_catalog_suite.py
+python examples/mcp_closed_loop_live_probe.py
 ```
 
-### 4. Verify Cloud API Connectivity (Free Tier)
+### 4. Connect to Local Coding Agents (MCP)
+
+Register `patchwork-use mcp` directly with Gemini CLI or Codex CLI in one command:
+
+```bash
+# Gemini CLI
+gemini mcp add -s user patchwork-use python -B -X utf8 -m patchwork_use.cli mcp
+
+# Codex CLI
+codex mcp add patchwork-use -- python -B -X utf8 -m patchwork_use.cli mcp
+```
+
+### 5. Verify Cloud API Connectivity (Free Tier)
 
 ```bash
 patchwork-use check-api --tier free
@@ -210,6 +225,8 @@ patchwork-use check-api --tier free
 
 Patchwork-Use is designed for safe, auditable automation by default:
 
+- **`SecurityPolicyEngine` (Gate 0, Code-Enforced)**: Enforces 5 `OS-Harm`-grounded rules inside `ActionGateway` and `CliCapabilityAdapter` before any side effect runs — workspace path confinement, sensitive credential/system path denylist, dangerous shell command denylist, untrusted-source taint blocking (`external_write`, `shell_exec`, `credential_access`), and prompt-injection sanitization.
+- **`PerceptionConflictGuard`**: Detects UIA/DOM vs. live pixel/OCR conflicts (e.g., stale accessibility trees masked by visual modals) and blocks blind actuation until visual re-grounding resolves the discrepancy.
 - **`dry_run_input=True` by Default**: All keyboard and mouse actuation is simulated and logged unless you explicitly opt in to live OS input.
 - **`InputMutex` Single-Token Exclusivity**: At most one subsystem (a deterministic `SkillAdapter` OR the live VLM observer) may hold the input token at any moment—preventing cursor fights and race conditions.
 - **`KillSwitchMonitor` Physical Override**: Pressing **`Esc×2`** within 600 ms or physically moving the mouse beyond the safety threshold immediately transitions the Arbitrator to `MODE_HUMAN`, revoking all synthetic input until you explicitly resume.
@@ -220,9 +237,12 @@ Patchwork-Use is designed for safe, auditable automation by default:
 
 ## Documentation
 
+- [**Changelog (`CHANGELOG.md`)**](CHANGELOG.md) — Release history for `v0.1.0`, `v0.1.1`, and `v0.1.2`.
 - [**Architecture & Protocol Guide**](docs/ARCHITECTURE.md) — Hourglass `ActionGateway` narrow waist, 5-layer pipeline, durable SQLite WAL `TaskEngine`, `CapabilityRouter`, `AdaptiveFrameRouter`, 3-channel `InterruptionController`, 4-state Arbitrator FSM, `gemini-4-live` WebSocket notes, and `patchwork.incident_bundle/v2`.
 - [**Adapter, Capability & Telemetry Guide**](docs/ADAPTERS.md) — Priority-ordered `CapabilityRegistry` (`P0 → P6`), `CliCapabilityAdapter`, `DesktopUiaCapabilityAdapter`, `Win32SendInputDriver`, `MaaFrameworkAdapter`, `PlaywrightAdapter`, `MacroSkillAdapter`, `HttpRpcAdapter`, and `TelemetryProvider`.
-- [**Bundled Distilled Skills Catalog (`skills_catalog/`)**](skills_catalog/README.md) — 4 verified parameterized skills (`.skill.json` + MaaFramework `.maa.json`) with CLI and MCP usage.
+- [**Bundled Distilled Skills Catalog (`skills_catalog/`)**](skills_catalog/README.md) & [**Distillation Provenance Log**](skills_catalog/DISTILLATION-LOG.md) — 8 verified parameterized skills (`.skill.json` + MaaFramework `.maa.json`) with machine-readable provenance records (`skills_catalog/records/`) and CLI/MCP usage.
+- [**Landscape & Positioning (`LANDSCAPE-AND-POSITIONING.md`)**](docs/LANDSCAPE-AND-POSITIONING.md) — Competitive positioning across computer-use agents, grounding specialists, and durable runtimes.
+- [**Benchmark Suite Design (`BENCHMARK-DESIGN.md`)**](docs/BENCHMARK-DESIGN.md) — **`Status: Pending Execution`** (`PatchworkBench v1` specification & harness design only; 0 live benchmark runs executed yet).
 - [**`v0.1.2` Review Retrospective**](docs/REVIEW-RETROSPECTIVE-v0.1.2.md) — Honest, evidence-backed point-by-point scorecard against the Astra Low & Astra Ultra architecture reviews (shipped vs. partially shipped vs. intentionally deferred).
 - [**RFC-001: Actuation Fabric & Skill Distillation**](docs/RFC-001-ACTUATION-FABRIC.md) — Design and implementation spec for the Layer-5 Actuation Fabric.
 - [**Reusable Agent Skill (`SKILL.md`)**](docs/SKILL.md) — Drop-in SOP for AI coding agents running autonomous computer-use QA, MCP workflows, and root-cause triage.

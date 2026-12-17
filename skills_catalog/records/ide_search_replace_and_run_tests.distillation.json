@@ -1,0 +1,86 @@
+{
+  "skill_id": "ide_search_replace_and_run_tests",
+  "app_scope": "hybrid",
+  "execution_env": "deterministic_offline_sandbox",
+  "live_cloud_run": false,
+  "reproduce_command": "python -B -X utf8 examples/distill_catalog_suite.py",
+  "exploration_trace": [
+    {
+      "step_id": "focus_ide_workspace",
+      "action": "focus_window",
+      "target_id": "ide_workspace_window",
+      "resolvers_captured": [
+        "uia",
+        "template",
+        "ocr",
+        "vision_grounding"
+      ],
+      "used_cloud_grounding": true
+    },
+    {
+      "step_id": "execute_search_replace",
+      "action": "type_text",
+      "target_id": "ide_search_replace_panel",
+      "resolvers_captured": [
+        "uia",
+        "template",
+        "ocr",
+        "vision_grounding"
+      ],
+      "used_cloud_grounding": true
+    },
+    {
+      "step_id": "run_tests_and_emit_report",
+      "action": "terminal.run",
+      "target_id": null,
+      "resolvers_captured": [],
+      "used_cloud_grounding": false
+    }
+  ],
+  "compilation": {
+    "parameter_names": [
+      "workspace_title",
+      "find_text",
+      "replace_text",
+      "test_command",
+      "report_json_path"
+    ],
+    "template_patches_cropped": 2,
+    "maa_node_count": 3,
+    "maa_node_names": [
+      "focus_ide_workspace",
+      "execute_search_replace",
+      "run_tests_and_emit_report"
+    ]
+  },
+  "verification_gate": {
+    "negative_probe": {
+      "ok": false,
+      "status_remained": "candidate",
+      "failed_kinds": [
+        "process_exit_zero",
+        "json_valid",
+        "file_nonempty"
+      ]
+    },
+    "positive_probe": {
+      "ok": true,
+      "promoted_status": "verified",
+      "passed_kinds": [
+        "window_title_contains",
+        "process_exit_zero",
+        "json_valid",
+        "file_nonempty"
+      ]
+    }
+  },
+  "replay_amortization": {
+    "cloud_calls_explore": 2,
+    "cloud_calls_replay": 0,
+    "deterministic_execution_ratio_replay": 1.0,
+    "drift_injected_step": "execute_search_replace",
+    "self_heal_cloud_calls": 1,
+    "self_healed_version": 2,
+    "post_heal_cloud_calls": 0
+  }
+}

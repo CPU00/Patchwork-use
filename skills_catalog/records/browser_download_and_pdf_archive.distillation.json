@@ -1,0 +1,87 @@
+{
+  "skill_id": "browser_download_and_pdf_archive",
+  "app_scope": "browser",
+  "execution_env": "deterministic_offline_sandbox",
+  "live_cloud_run": false,
+  "reproduce_command": "python -B -X utf8 examples/distill_catalog_suite.py",
+  "exploration_trace": [
+    {
+      "step_id": "navigate_invoice_page",
+      "action": "navigate",
+      "target_id": null,
+      "resolvers_captured": [],
+      "used_cloud_grounding": false
+    },
+    {
+      "step_id": "click_download_pdf",
+      "action": "click_selector",
+      "target_id": "invoice_pdf_download_btn",
+      "resolvers_captured": [
+        "dom",
+        "template",
+        "ocr",
+        "vision_grounding"
+      ],
+      "used_cloud_grounding": true
+    },
+    {
+      "step_id": "archive_pdf_and_receipt",
+      "action": "click_selector",
+      "target_id": "archive_confirm_btn",
+      "resolvers_captured": [
+        "dom",
+        "template",
+        "ocr",
+        "vision_grounding"
+      ],
+      "used_cloud_grounding": true
+    }
+  ],
+  "compilation": {
+    "parameter_names": [
+      "report_url",
+      "download_selector",
+      "pdf_output_path",
+      "receipt_json_path",
+      "min_bytes"
+    ],
+    "template_patches_cropped": 2,
+    "maa_node_count": 3,
+    "maa_node_names": [
+      "navigate_invoice_page",
+      "click_download_pdf",
+      "archive_pdf_and_receipt"
+    ]
+  },
+  "verification_gate": {
+    "negative_probe": {
+      "ok": false,
+      "status_remained": "candidate",
+      "failed_kinds": [
+        "dom_selector_visible",
+        "file_exists",
+        "file_nonempty",
+        "json_valid"
+      ]
+    },
+    "positive_probe": {
+      "ok": true,
+      "promoted_status": "verified",
+      "passed_kinds": [
+        "dom_selector_visible",
+        "file_exists",
+        "file_nonempty",
+        "json_valid"
+      ]
+    }
+  },
+  "replay_amortization": {
+    "cloud_calls_explore": 2,
+    "cloud_calls_replay": 0,
+    "deterministic_execution_ratio_replay": 1.0,
+    "drift_injected_step": "archive_pdf_and_receipt",
+    "self_heal_cloud_calls": 1,
+    "self_healed_version": 2,
+    "post_heal_cloud_calls": 0
+  }
+}

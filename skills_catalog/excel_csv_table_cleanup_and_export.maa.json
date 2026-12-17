@@ -1,0 +1,143 @@
+{
+  "open_raw_csv_report": {
+    "recognition": "Or",
+    "any_of": [
+      {
+        "recognition": "Custom",
+        "custom_recognition": "uia",
+        "custom_recognition_param": {
+          "name": "Open CSV",
+          "control_type": "Button",
+          "automation_id": "btn_open_csv"
+        }
+      },
+      {
+        "recognition": "TemplateMatch",
+        "template": [
+          "templates/csv_open_report_btn.png"
+        ],
+        "threshold": 0.82
+      },
+      {
+        "recognition": "OCR",
+        "expected": [
+          "Open CSV",
+          "Import"
+        ]
+      },
+      {
+        "recognition": "Custom",
+        "custom_recognition": "PatchworkGrounding",
+        "custom_recognition_param": {
+          "description": "Open CSV import button in the top-left spreadsheet toolbar",
+          "x_norm": 180,
+          "y_norm": 140
+        }
+      }
+    ],
+    "action": "Click",
+    "wait_freezes": {
+      "time": 250
+    },
+    "next": [
+      "apply_filter_dedup_normalize"
+    ],
+    "interrupt": [
+      "dismiss_import_encoding_dialog"
+    ],
+    "timeout": 6000
+  },
+  "apply_filter_dedup_normalize": {
+    "recognition": "Or",
+    "any_of": [
+      {
+        "recognition": "Custom",
+        "custom_recognition": "uia",
+        "custom_recognition_param": {
+          "name": "Clean & Deduplicate",
+          "control_type": "Button",
+          "automation_id": "btn_clean_dedup"
+        }
+      },
+      {
+        "recognition": "TemplateMatch",
+        "template": [
+          "templates/csv_cleanup_apply_btn.png"
+        ],
+        "threshold": 0.84
+      },
+      {
+        "recognition": "OCR",
+        "expected": [
+          "Clean & Deduplicate",
+          "Remove Duplicates"
+        ]
+      },
+      {
+        "recognition": "Custom",
+        "custom_recognition": "PatchworkGrounding",
+        "custom_recognition_param": {
+          "description": "Clean and Deduplicate action button in the Data ribbon",
+          "x_norm": 480,
+          "y_norm": 140
+        }
+      }
+    ],
+    "action": "Click",
+    "wait_freezes": {
+      "time": 200
+    },
+    "next": [
+      "export_cleaned_csv"
+    ],
+    "interrupt": [
+      "confirm_dedup_summary_dialog"
+    ],
+    "timeout": 6000
+  },
+  "export_cleaned_csv": {
+    "recognition": "Or",
+    "any_of": [
+      {
+        "recognition": "Custom",
+        "custom_recognition": "uia",
+        "custom_recognition_param": {
+          "name": "Export CSV",
+          "control_type": "Button",
+          "automation_id": "btn_export_csv"
+        }
+      },
+      {
+        "recognition": "TemplateMatch",
+        "template": [
+          "templates/csv_export_clean_btn.png"
+        ],
+        "threshold": 0.84
+      },
+      {
+        "recognition": "OCR",
+        "expected": [
+          "Export CSV",
+          "Save CSV"
+        ]
+      },
+      {
+        "recognition": "Custom",
+        "custom_recognition": "PatchworkGrounding",
+        "custom_recognition_param": {
+          "description": "Export CSV confirmation button on the right side of the Data ribbon",
+          "x_norm": 820,
+          "y_norm": 140
+        }
+      }
+    ],
+    "action": "Click",
+    "wait_freezes": {
+      "time": 300
+    },
+    "interrupt": [
+      "confirm_overwrite_dialog"
+    ],
+    "timeout": 8000
+  }
+}

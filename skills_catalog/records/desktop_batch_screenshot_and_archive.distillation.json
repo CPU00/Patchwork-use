@@ -1,0 +1,89 @@
+{
+  "skill_id": "desktop_batch_screenshot_and_archive",
+  "app_scope": "desktop",
+  "execution_env": "deterministic_offline_sandbox",
+  "live_cloud_run": false,
+  "reproduce_command": "python -B -X utf8 examples/distill_catalog_suite.py",
+  "exploration_trace": [
+    {
+      "step_id": "focus_capture_window",
+      "action": "focus_window",
+      "target_id": "capture_target_window",
+      "resolvers_captured": [
+        "uia",
+        "template",
+        "ocr",
+        "vision_grounding"
+      ],
+      "used_cloud_grounding": true
+    },
+    {
+      "step_id": "scroll_and_capture_frame",
+      "action": "click",
+      "target_id": "next_page_capture_btn",
+      "resolvers_captured": [
+        "uia",
+        "template",
+        "ocr",
+        "vision_grounding"
+      ],
+      "used_cloud_grounding": true
+    },
+    {
+      "step_id": "save_archive_manifest",
+      "action": "click",
+      "target_id": "save_manifest_btn",
+      "resolvers_captured": [
+        "uia",
+        "template",
+        "ocr",
+        "vision_grounding"
+      ],
+      "used_cloud_grounding": true
+    }
+  ],
+  "compilation": {
+    "parameter_names": [
+      "window_title",
+      "screenshot_path",
+      "manifest_json_path",
+      "min_roi_mad"
+    ],
+    "template_patches_cropped": 3,
+    "maa_node_count": 3,
+    "maa_node_names": [
+      "focus_capture_window",
+      "scroll_and_capture_frame",
+      "save_archive_manifest"
+    ]
+  },
+  "verification_gate": {
+    "negative_probe": {
+      "ok": false,
+      "status_remained": "candidate",
+      "failed_kinds": [
+        "roi_mad_above",
+        "file_exists",
+        "json_valid"
+      ]
+    },
+    "positive_probe": {
+      "ok": true,
+      "promoted_status": "verified",
+      "passed_kinds": [
+        "roi_mad_above",
+        "file_exists",
+        "json_valid"
+      ]
+    }
+  },
+  "replay_amortization": {
+    "cloud_calls_explore": 3,
+    "cloud_calls_replay": 0,
+    "deterministic_execution_ratio_replay": 1.0,
+    "drift_injected_step": "save_archive_manifest",
+    "self_heal_cloud_calls": 1,
+    "self_healed_version": 2,
+    "post_heal_cloud_calls": 0
+  }
+}

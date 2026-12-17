@@ -1,0 +1,90 @@
+{
+  "skill_id": "excel_csv_table_cleanup_and_export",
+  "app_scope": "hybrid",
+  "execution_env": "deterministic_offline_sandbox",
+  "live_cloud_run": false,
+  "reproduce_command": "python -B -X utf8 examples/distill_catalog_suite.py",
+  "exploration_trace": [
+    {
+      "step_id": "open_raw_csv_report",
+      "action": "click",
+      "target_id": "csv_open_report_btn",
+      "resolvers_captured": [
+        "uia",
+        "template",
+        "ocr",
+        "vision_grounding"
+      ],
+      "used_cloud_grounding": true
+    },
+    {
+      "step_id": "apply_filter_dedup_normalize",
+      "action": "click",
+      "target_id": "csv_cleanup_apply_btn",
+      "resolvers_captured": [
+        "uia",
+        "template",
+        "ocr",
+        "vision_grounding"
+      ],
+      "used_cloud_grounding": true
+    },
+    {
+      "step_id": "export_cleaned_csv",
+      "action": "click",
+      "target_id": "csv_export_clean_btn",
+      "resolvers_captured": [
+        "uia",
+        "template",
+        "ocr",
+        "vision_grounding"
+      ],
+      "used_cloud_grounding": true
+    }
+  ],
+  "compilation": {
+    "parameter_names": [
+      "window_title",
+      "input_csv_path",
+      "output_csv_path",
+      "expected_columns",
+      "min_bytes"
+    ],
+    "template_patches_cropped": 3,
+    "maa_node_count": 3,
+    "maa_node_names": [
+      "open_raw_csv_report",
+      "apply_filter_dedup_normalize",
+      "export_cleaned_csv"
+    ]
+  },
+  "verification_gate": {
+    "negative_probe": {
+      "ok": false,
+      "status_remained": "candidate",
+      "failed_kinds": [
+        "file_exists",
+        "file_nonempty",
+        "csv_columns"
+      ]
+    },
+    "positive_probe": {
+      "ok": true,
+      "promoted_status": "verified",
+      "passed_kinds": [
+        "file_exists",
+        "file_nonempty",
+        "csv_columns"
+      ]
+    }
+  },
+  "replay_amortization": {
+    "cloud_calls_explore": 3,
+    "cloud_calls_replay": 0,
+    "deterministic_execution_ratio_replay": 1.0,
+    "drift_injected_step": "export_cleaned_csv",
+    "self_heal_cloud_calls": 1,
+    "self_healed_version": 2,
+    "post_heal_cloud_calls": 0
+  }
+}

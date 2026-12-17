@@ -2,6 +2,7 @@
 
 > **异构编排胜过单一大模型堆砌 —— 让每个模型做自己最擅长的事。**
 
+[![Version: 0.1.2](https://img.shields.io/badge/version-0.1.2-informational.svg)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776AB.svg)](https://www.python.org/)
 [![Topic: gemini](https://img.shields.io/badge/topic-gemini-4285F4.svg)](https://github.com/CPU00/Patchwork-Use)
@@ -107,15 +108,15 @@ flowchart LR
 
 在 4 层异构云端大脑与 `v0.1.0` Layer-5 执行织网（[RFC-001](docs/RFC-001-ACTUATION-FABRIC.md)）之上，**`v0.1.2`** 将 Patchwork-Use 全面升级为可持久化、供应商无关的 **沙漏型 Computer-Use 运行时（Hourglass Computer-Use Runtime）**：
 
-- **统一窄腰（`core/gateway.py`）**：所有执行动作（`SkillAdapter`、`MacroRunner`、`PlaywrightAdapter`、`gemini-4-live`、CLI 与 MCP）统一收敛至 `ActionGateway` + `ControlLease` + `WorldStateStore`，彻底消除双执行通路，并强制 7 道安全门禁（前台窗口陈旧检测、超时截止、租约吊销、线程取消、模式锁、干跑保护与预算熔断）。
+- **统一窄腰与安全防火墙（`core/gateway.py`、`core/policy.py`）**：所有执行动作（`SkillAdapter`、`MacroRunner`、`PlaywrightAdapter`、`gemini-4-live`、CLI 与 MCP）统一收敛至 `ActionGateway` + `ControlLease` + `WorldStateStore`，彻底消除双执行通路，并强制 **8 道硬门禁（Gate 0 `SecurityPolicyEngine` + 7 道运行时门禁**：前台窗口陈旧检测、超时截止、租约吊销、线程取消、模式锁、干跑保护与预算熔断），配合 `PerceptionConflictGuard` 拦截 UIA/DOM 与实时像素/OCR 冲突时的盲目点击。
 - **持久化运行时、统一预算与 MCP（`runtime/`、`agents/`、`cli.py`）**：
   - SQLite WAL `EventStore` + `TaskEngine`（`Mission → Task → Step → Attempt`），支持崩溃恢复时的 `external_write` 对账（reconciliation），防止副作用步骤静默重复执行。
   - 统一 `BudgetController` 协调全系统 Free/Paid 配额与美元熔断。
-  - **10 工具 stdio JSON-RPC 2.0 `PatchworkMcpServer`**（`patchwork-use mcp`）+ `CodingAgentDelegate` + 机器可读 JSON CLI（`patchwork-use task|skill|incident ...`），让外部 Coding Agent 安全地观察、执行、运行技能并排障。
+  - **11 工具 stdio JSON-RPC 2.0 `PatchworkMcpServer`**（`patchwork-use mcp`），提供符合 Gemini CLI / Codex CLI 命名规范的下划线工具名（`computer_observe` .. `policy_inspect`，兼容旧版点号别名）+ `CodingAgentDelegate` + 机器可读 JSON CLI（`patchwork-use task|skill|incident ...`），让外部 Coding Agent 安全地观察、执行、运行技能并排障。
 - **可验证技能编译器、4 层记忆与内置 [`skills_catalog/`](skills_catalog/README.md)（`skills/`、`memory/`）**：
   - 两阶段技能蒸馏（`Explore → Candidate → OutcomeVerifier → Verified → $0 Replay → Single-Step Drift Self-Healing`），原生双向导出 MaaFramework Pipeline v2。
   - 4 层 `MemoryManager`（Working + Episodic + Semantic FTS5 + Procedural）配合 5 信号 `MultiSignalStuckDetector`。
-  - 内置 **4 个开箱即用的蒸馏技能**（[`skills_catalog/`](skills_catalog/README.md)：`desktop_save_as_document`、`browser_web_form_and_export`、`windows_app_launch_and_healthcheck`、`git_ci_build_verify_loop`，均含 `.skill.json` + `.maa.json`）及 **3 个可运行蒸馏示例**（`examples/distill_01..03_*.py`）。
+  - 内置 **8 个已验证蒸馏技能**（[`skills_catalog/`](skills_catalog/README.md)：`desktop_save_as_document`、`browser_web_form_and_export`、`windows_app_launch_and_healthcheck`、`git_ci_build_verify_loop`、`excel_csv_table_cleanup_and_export`、`browser_download_and_pdf_archive`、`ide_search_replace_and_run_tests`、`desktop_batch_screenshot_and_archive`，均含 `.skill.json` + `.maa.json`），并附机器可读溯源记录（[`skills_catalog/records/`](skills_catalog/records/)）与 [`skills_catalog/DISTILLATION-LOG.md`](skills_catalog/DISTILLATION-LOG.md)。
 - **供应商无关路由与实时控制（`providers/`、`perception/`、`capabilities/`）**：
   - `CapabilityRouter` 统一路由 Gemini Free/Paid、OpenAI 兼容本地/云端接口与 Anthropic，支持 `local_only` 隐私模式、`429` 冷却退避及副作用不可重试保护。
   - `AdaptiveFrameRouter`（三路扇出 + 环形缓冲 + 突发采样）与三通道 `InterruptionController`（`stop_speaking` / `stop_thinking` / `stop_acting` + `observe`/`coach`/`copilot`/`autopilot`/`teach` 交互模式）。
@@ -187,18 +188,32 @@ GEMINI_API_KEY_FREE=your-free-ai-studio-key
 patchwork-use dry-run
 patchwork-use selftest
 patchwork-use skill list
-patchwork-use mcp  # 10 工具 stdio JSON-RPC 2.0 MCP 服务器
+patchwork-use mcp  # 11 工具 stdio JSON-RPC 2.0 MCP 服务器
 
-# 运行离线与技能蒸馏示例
+# 运行离线、技能蒸馏与 MCP 闭环探测示例
 python examples/minimal_dry_run.py
 python examples/custom_adapter_demo.py
 python examples/actuation_fabric_demo.py
 python examples/distill_01_explore_to_verified_skill.py
 python examples/distill_02_web_form_and_csv_export.py
 python examples/distill_03_mcp_agent_skill_workflow.py
+python examples/distill_catalog_suite.py
+python examples/mcp_closed_loop_live_probe.py
 ```
 
-### 4. 检测云端 API 连通性（Free 层）
+### 4. 接入本地 Coding Agent（MCP）
+
+一行命令将 `patchwork-use mcp` 注册到 Gemini CLI 或 Codex CLI：
+
+```bash
+# Gemini CLI
+gemini mcp add -s user patchwork-use python -B -X utf8 -m patchwork_use.cli mcp
+
+# Codex CLI
+codex mcp add patchwork-use -- python -B -X utf8 -m patchwork_use.cli mcp
+```
+
+### 5. 检测云端 API 连通性（Free 层）
 
 ```bash
 patchwork-use check-api --tier free
@@ -210,6 +225,8 @@ patchwork-use check-api --tier free
 
 Patchwork-Use 将安全与可审计性内置为默认行为：
 
+- **`SecurityPolicyEngine`（Gate 0 代码级强制策略）**：在 `ActionGateway` 与 `CliCapabilityAdapter` 入口以代码强制执行 5 条源自 `OS-Harm` 的安全规则——工作区路径边界约束、敏感凭证/系统路径黑名单、高危 Shell 命令拦截、不可信来源污点阻断（`external_write` / `shell_exec` / `credential_access`）与提示注入清洗。
+- **`PerceptionConflictGuard`（感知冲突守卫）**：当 UIA/DOM 状态与实时像素/OCR 发生冲突（如弹窗遮挡但旧 UIA 树仍报可点）时自动阻断盲点，转交视觉重定位处理。
 - **默认 `dry_run_input=True`**：除非显式开启实盘输入，所有键鼠动作默认仅模拟并记录日志，绝不误触宿主机窗口。
 - **`InputMutex` 单令牌互斥**：任意时刻最多只有 1 个子系统（确定性 `SkillAdapter` 或实时观察器）持有输入令牌，彻底消除抢鼠标冲突。
 - **`KillSwitchMonitor` 物理急停**：600 ms 内连按 **`Esc×2`** 或物理移动鼠标超过安全阈值，仲裁器立即切入 `MODE_HUMAN` 并冻结一切合成输入，直至人工显式恢复。
@@ -220,9 +237,12 @@ Patchwork-Use 将安全与可审计性内置为默认行为：
 
 ## 文档导航
 
+- [**更新日志（CHANGELOG.md）**](CHANGELOG.md) — `v0.1.0`、`v0.1.1` 与 `v0.1.2` 完整版本演进记录。
 - [**架构与协议规格（ARCHITECTURE.md）**](docs/ARCHITECTURE.md) — 沙漏型 `ActionGateway` 窄腰、五层管线、持久化 SQLite WAL `TaskEngine`、`CapabilityRouter`、`AdaptiveFrameRouter`、三通道 `InterruptionController`、四态仲裁器 FSM、`gemini-4-live` 协议避坑与 `patchwork.incident_bundle/v2` 结构。
 - [**适配器、能力包与遥测插件指南（ADAPTERS.md）**](docs/ADAPTERS.md) — 优先级 `CapabilityRegistry`（`P0 → P6`）、`CliCapabilityAdapter`、`DesktopUiaCapabilityAdapter`、`Win32SendInputDriver`、`MaaFrameworkAdapter`、`PlaywrightAdapter`、`MacroSkillAdapter`、`HttpRpcAdapter` 与 `TelemetryProvider`。
-- [**内置蒸馏技能目录（skills_catalog/）**](skills_catalog/README.md) — 4 个已验证的参数化技能（`.skill.json` + MaaFramework `.maa.json`）及 CLI / MCP 用法。
+- [**内置蒸馏技能目录（skills_catalog/）**](skills_catalog/README.md) 与 [**蒸馏溯源日志（DISTILLATION-LOG.md）**](skills_catalog/DISTILLATION-LOG.md) — 8 个已验证的参数化技能（`.skill.json` + MaaFramework `.maa.json`）、机器可读溯源记录（`skills_catalog/records/`）及 CLI / MCP 用法。
+- [**行业定位与竞品全景（LANDSCAPE-AND-POSITIONING.md）**](docs/LANDSCAPE-AND-POSITIONING.md) — 跨 Computer-Use 代理、定位专模与持久化运行时的生态位分析。
+- [**评测基准设计（BENCHMARK-DESIGN.md）**](docs/BENCHMARK-DESIGN.md) — **待实测（仅设计，尚未执行跑分）**（`PatchworkBench v1` 评测规格与测试框架蓝图）。
 - [**`v0.1.2` 架构评审复盘（REVIEW-RETROSPECTIVE-v0.1.2.md）**](docs/REVIEW-RETROSPECTIVE-v0.1.2.md) — 对照 Astra Low 与 Astra Ultra 双评审意见的逐项诚实核验清单（已交付 / 部分交付 / 主动延后）。
 - [**RFC-001：执行织网与技能蒸馏**](docs/RFC-001-ACTUATION-FABRIC.md) — Layer-5 执行织网架构规格。
 - [**可复用代理技能（SKILL.md）**](docs/SKILL.md) — 供 AI Coding Agent 直接挂载的 Computer-Use 质检、MCP 工作流与根因排障标准作业程序（SOP）。

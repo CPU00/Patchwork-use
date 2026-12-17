@@ -1,0 +1,82 @@
+{
+  "skill_id": "git_ci_build_verify_loop",
+  "app_scope": "hybrid",
+  "execution_env": "deterministic_offline_sandbox",
+  "live_cloud_run": false,
+  "reproduce_command": "python -B -X utf8 examples/distill_catalog_suite.py",
+  "exploration_trace": [
+    {
+      "step_id": "run_build_and_tests",
+      "action": "terminal.run",
+      "target_id": null,
+      "resolvers_captured": [],
+      "used_cloud_grounding": false
+    },
+    {
+      "step_id": "focus_target_ui",
+      "action": "focus_window",
+      "target_id": "ci_target_window",
+      "resolvers_captured": [
+        "uia",
+        "template",
+        "ocr",
+        "vision_grounding"
+      ],
+      "used_cloud_grounding": true
+    },
+    {
+      "step_id": "run_ui_smoke_check",
+      "action": "click",
+      "target_id": "smoke_verify_trigger",
+      "resolvers_captured": [
+        "uia",
+        "dom",
+        "template",
+        "ocr",
+        "vision_grounding"
+      ],
+      "used_cloud_grounding": true
+    }
+  ],
+  "compilation": {
+    "parameter_names": [
+      "build_command",
+      "window_title",
+      "report_path"
+    ],
+    "template_patches_cropped": 2,
+    "maa_node_count": 3,
+    "maa_node_names": [
+      "run_build_and_tests",
+      "focus_target_ui",
+      "run_ui_smoke_check"
+    ]
+  },
+  "verification_gate": {
+    "negative_probe": {
+      "ok": false,
+      "status_remained": "candidate",
+      "failed_kinds": [
+        "json_valid"
+      ]
+    },
+    "positive_probe": {
+      "ok": true,
+      "promoted_status": "verified",
+      "passed_kinds": [
+        "process_exit_zero",
+        "window_title_contains",
+        "json_valid"
+      ]
+    }
+  },
+  "replay_amortization": {
+    "cloud_calls_explore": 2,
+    "cloud_calls_replay": 0,
+    "deterministic_execution_ratio_replay": 1.0,
+    "drift_injected_step": "run_ui_smoke_check",
+    "self_heal_cloud_calls": 1,
+    "self_healed_version": 2,
+    "post_heal_cloud_calls": 0
+  }
+}

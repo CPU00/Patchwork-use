@@ -1,0 +1,119 @@
+{
+  "navigate_invoice_page": {
+    "recognition": "DirectHit",
+    "action": "Custom",
+    "custom_action": "navigate",
+    "custom_action_param": {
+      "url": "https://invoices.example.local/archive"
+    },
+    "wait_freezes": {
+      "time": 400
+    },
+    "next": [
+      "click_download_pdf"
+    ],
+    "interrupt": [
+      "dismiss_cookie_banner",
+      "dismiss_session_modal"
+    ],
+    "timeout": 10000
+  },
+  "click_download_pdf": {
+    "recognition": "Or",
+    "any_of": [
+      {
+        "recognition": "Custom",
+        "custom_recognition": "dom",
+        "custom_recognition_param": {
+          "selector": "[data-testid='download-ready']"
+        }
+      },
+      {
+        "recognition": "TemplateMatch",
+        "template": [
+          "templates/invoice_pdf_download_btn.png"
+        ],
+        "threshold": 0.84
+      },
+      {
+        "recognition": "OCR",
+        "expected": [
+          "Download PDF",
+          "Export PDF"
+        ]
+      },
+      {
+        "recognition": "Custom",
+        "custom_recognition": "PatchworkGrounding",
+        "custom_recognition_param": {
+          "description": "Download PDF button in the top-right invoice header",
+          "x_norm": 810,
+          "y_norm": 210
+        }
+      }
+    ],
+    "action": "Custom",
+    "custom_action": "click_selector",
+    "custom_action_param": {
+      "selector": "[data-testid='download-ready']"
+    },
+    "wait_freezes": {
+      "time": 300
+    },
+    "next": [
+      "archive_pdf_and_receipt"
+    ],
+    "interrupt": [
+      "dismiss_download_notice"
+    ],
+    "timeout": 8000
+  },
+  "archive_pdf_and_receipt": {
+    "recognition": "Or",
+    "any_of": [
+      {
+        "recognition": "Custom",
+        "custom_recognition": "dom",
+        "custom_recognition_param": {
+          "selector": "button[data-testid='archive-pdf-confirm']"
+        }
+      },
+      {
+        "recognition": "TemplateMatch",
+        "template": [
+          "templates/archive_confirm_btn.png"
+        ],
+        "threshold": 0.84
+      },
+      {
+        "recognition": "OCR",
+        "expected": [
+          "Save Archive",
+          "Confirm Download"
+        ]
+      },
+      {
+        "recognition": "Custom",
+        "custom_recognition": "PatchworkGrounding",
+        "custom_recognition_param": {
+          "description": "Save Archive confirmation button in the download bar",
+          "x_norm": 820,
+          "y_norm": 840
+        }
+      }
+    ],
+    "action": "Custom",
+    "custom_action": "click_selector",
+    "custom_action_param": {
+      "pdf_output_path": "${pdf_output_path}",
+      "receipt_json_path": "${receipt_json_path}"
+    },
+    "wait_freezes": {
+      "time": 350
+    },
+    "interrupt": [
+      "dismiss_download_notice"
+    ],
+    "timeout": 10000
+  }
+}

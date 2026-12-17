@@ -1,0 +1,256 @@
+{
+  "skill_id": "excel_csv_table_cleanup_and_export",
+  "name": "Spreadsheet / CSV Table Cleanup & Export",
+  "version": 1,
+  "description": "Open a raw CSV or spreadsheet report, apply filter, deduplication, and header normalization steps, export the cleaned CSV, and verify file_exists, file_nonempty, and csv_columns.",
+  "app_scope": "hybrid",
+  "status": "verified",
+  "parameters": [
+    {
+      "name": "window_title",
+      "param_type": "string",
+      "required": false,
+      "default": "Spreadsheet",
+      "description": "Expected spreadsheet or table editor window title substring."
+    },
+    {
+      "name": "input_csv_path",
+      "param_type": "string",
+      "required": true,
+      "default": null,
+      "description": "Path to the raw input CSV or spreadsheet report."
+    },
+    {
+      "name": "output_csv_path",
+      "param_type": "string",
+      "required": true,
+      "default": null,
+      "description": "Destination path for the cleaned and exported CSV report."
+    },
+    {
+      "name": "expected_columns",
+      "param_type": "array",
+      "required": false,
+      "default": [
+        "id",
+        "category",
+        "amount"
+      ],
+      "description": "Required normalized CSV header columns verified by OutcomeVerifier."
+    },
+    {
+      "name": "min_bytes",
+      "param_type": "integer",
+      "required": false,
+      "default": 16,
+      "description": "Minimum expected file size in bytes for the exported CSV."
+    }
+  ],
+  "preconditions": [
+    {
+      "kind": "window_title_contains",
+      "params": {
+        "substring": "${window_title}"
+      }
+    },
+    {
+      "kind": "file_exists",
+      "params": {
+        "path": "${input_csv_path}"
+      }
+    }
+  ],
+  "steps": [
+    {
+      "step_id": "open_raw_csv_report",
+      "action": "click",
+      "target": {
+        "target_id": "csv_open_report_btn",
+        "description": "Open CSV / Import Data button in the spreadsheet toolbar",
+        "resolvers": [
+          {
+            "type": "uia",
+            "params": {
+              "name": "Open CSV",
+              "control_type": "Button",
+              "automation_id": "btn_open_csv"
+            }
+          },
+          {
+            "type": "template",
+            "params": {
+              "template_path": "templates/csv_open_report_btn.png",
+              "threshold": 0.82
+            }
+          },
+          {
+            "type": "ocr",
+            "params": {
+              "expected": [
+                "Open CSV",
+                "Import"
+              ]
+            }
+          },
+          {
+            "type": "vision_grounding",
+            "params": {
+              "description": "Open CSV import button in the top-left spreadsheet toolbar",
+              "x_norm": 180,
+              "y_norm": 140
+            }
+          }
+        ]
+      },
+      "params": {
+        "input_csv_path": "${input_csv_path}"
+      },
+      "wait_freeze_ms": 250,
+      "timeout_ms": 6000,
+      "interrupt_handlers": [
+        "dismiss_import_encoding_dialog"
+      ]
+    },
+    {
+      "step_id": "apply_filter_dedup_normalize",
+      "action": "click",
+      "target": {
+        "target_id": "csv_cleanup_apply_btn",
+        "description": "Apply Filter, Deduplicate, and Normalize Headers action button",
+        "resolvers": [
+          {
+            "type": "uia",
+            "params": {
+              "name": "Clean & Deduplicate",
+              "control_type": "Button",
+              "automation_id": "btn_clean_dedup"
+            }
+          },
+          {
+            "type": "template",
+            "params": {
+              "template_path": "templates/csv_cleanup_apply_btn.png",
+              "threshold": 0.84
+            }
+          },
+          {
+            "type": "ocr",
+            "params": {
+              "expected": [
+                "Clean & Deduplicate",
+                "Remove Duplicates"
+              ]
+            }
+          },
+          {
+            "type": "vision_grounding",
+            "params": {
+              "description": "Clean and Deduplicate action button in the Data ribbon",
+              "x_norm": 480,
+              "y_norm": 140
+            }
+          }
+        ]
+      },
+      "params": {
+        "deduplicate": true,
+        "normalize_headers": true
+      },
+      "wait_freeze_ms": 200,
+      "timeout_ms": 6000,
+      "interrupt_handlers": [
+        "confirm_dedup_summary_dialog"
+      ]
+    },
+    {
+      "step_id": "export_cleaned_csv",
+      "action": "click",
+      "target": {
+        "target_id": "csv_export_clean_btn",
+        "description": "Export cleaned CSV confirmation button",
+        "resolvers": [
+          {
+            "type": "uia",
+            "params": {
+              "name": "Export CSV",
+              "control_type": "Button",
+              "automation_id": "btn_export_csv"
+            }
+          },
+          {
+            "type": "template",
+            "params": {
+              "template_path": "templates/csv_export_clean_btn.png",
+              "threshold": 0.84
+            }
+          },
+          {
+            "type": "ocr",
+            "params": {
+              "expected": [
+                "Export CSV",
+                "Save CSV"
+              ]
+            }
+          },
+          {
+            "type": "vision_grounding",
+            "params": {
+              "description": "Export CSV confirmation button on the right side of the Data ribbon",
+              "x_norm": 820,
+              "y_norm": 140
+            }
+          }
+        ]
+      },
+      "params": {
+        "output_csv_path": "${output_csv_path}"
+      },
+      "wait_freeze_ms": 300,
+      "timeout_ms": 8000,
+      "interrupt_handlers": [
+        "confirm_overwrite_dialog"
+      ]
+    }
+  ],
+  "postconditions": [
+    {
+      "kind": "file_exists",
+      "params": {
+        "path": "${output_csv_path}"
+      }
+    },
+    {
+      "kind": "file_nonempty",
+      "params": {
+        "path": "${output_csv_path}",
+        "min_bytes": "${min_bytes}"
+      }
+    },
+    {
+      "kind": "csv_columns",
+      "params": {
+        "path": "${output_csv_path}",
+        "expected_columns": "${expected_columns}",
+        "min_rows": 1
+      }
+    }
+  ],
+  "stats": {
+    "runs": 4,
+    "successes": 4,
+    "failures": 0,
+    "consecutive_failures": 0,
+    "avg_latency_ms": 16.4,
+    "cloud_calls_saved": 12,
+    "last_verified_ms": 1735689600000
+  },
+  "tags": [
+    "hybrid",
+    "excel",
+    "csv",
+    "table",
+    "cleanup",
+    "export"
+  ]
+}

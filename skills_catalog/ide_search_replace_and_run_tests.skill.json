@@ -1,0 +1,213 @@
+{
+  "skill_id": "ide_search_replace_and_run_tests",
+  "name": "IDE Search-Replace & Test Verification",
+  "version": 1,
+  "description": "Focus the IDE workspace window, execute a parameterized search-and-replace refactor, run the test suite command to emit a JSON test report, and verify window_title_contains, process_exit_zero, json_valid, and file_nonempty.",
+  "app_scope": "hybrid",
+  "status": "verified",
+  "parameters": [
+    {
+      "name": "workspace_title",
+      "param_type": "string",
+      "required": true,
+      "default": "Workspace IDE",
+      "description": "Expected IDE workspace window title substring."
+    },
+    {
+      "name": "find_text",
+      "param_type": "string",
+      "required": true,
+      "default": "legacy_token",
+      "description": "Search pattern to locate in the IDE workspace."
+    },
+    {
+      "name": "replace_text",
+      "param_type": "string",
+      "required": true,
+      "default": "modern_token",
+      "description": "Replacement text applied across matched files."
+    },
+    {
+      "name": "test_command",
+      "param_type": "string",
+      "required": false,
+      "default": "pytest -q",
+      "description": "Test command executed via terminal.run after search-and-replace."
+    },
+    {
+      "name": "report_json_path",
+      "param_type": "string",
+      "required": true,
+      "default": null,
+      "description": "Destination path for the structured JSON test execution report."
+    }
+  ],
+  "preconditions": [
+    {
+      "kind": "window_title_contains",
+      "params": {
+        "substring": "${workspace_title}"
+      }
+    }
+  ],
+  "steps": [
+    {
+      "step_id": "focus_ide_workspace",
+      "action": "focus_window",
+      "target": {
+        "target_id": "ide_workspace_window",
+        "description": "Primary IDE workspace window matching workspace_title",
+        "resolvers": [
+          {
+            "type": "uia",
+            "params": {
+              "name": "${workspace_title}",
+              "control_type": "Window"
+            }
+          },
+          {
+            "type": "template",
+            "params": {
+              "template_path": "templates/ide_workspace_window.png",
+              "threshold": 0.82
+            }
+          },
+          {
+            "type": "ocr",
+            "params": {
+              "expected": [
+                "${workspace_title}"
+              ]
+            }
+          },
+          {
+            "type": "vision_grounding",
+            "params": {
+              "description": "IDE workspace titlebar matching ${workspace_title}",
+              "x_norm": 500,
+              "y_norm": 45
+            }
+          }
+        ]
+      },
+      "params": {
+        "window_title": "${workspace_title}"
+      },
+      "wait_freeze_ms": 250,
+      "timeout_ms": 8000,
+      "interrupt_handlers": [
+        "dismiss_ide_update_toast"
+      ]
+    },
+    {
+      "step_id": "execute_search_replace",
+      "action": "type_text",
+      "target": {
+        "target_id": "ide_search_replace_panel",
+        "description": "Search and Replace input panel in the IDE sidebar",
+        "resolvers": [
+          {
+            "type": "uia",
+            "params": {
+              "name": "Replace All",
+              "control_type": "Button",
+              "automation_id": "ide_replace_all_btn"
+            }
+          },
+          {
+            "type": "template",
+            "params": {
+              "template_path": "templates/ide_search_replace_panel.png",
+              "threshold": 0.84
+            }
+          },
+          {
+            "type": "ocr",
+            "params": {
+              "expected": [
+                "Replace All",
+                "Search and Replace"
+              ]
+            }
+          },
+          {
+            "type": "vision_grounding",
+            "params": {
+              "description": "Search and Replace sidebar input and Replace All button",
+              "x_norm": 240,
+              "y_norm": 260
+            }
+          }
+        ]
+      },
+      "params": {
+        "find_text": "${find_text}",
+        "replace_text": "${replace_text}"
+      },
+      "wait_freeze_ms": 200,
+      "timeout_ms": 8000,
+      "interrupt_handlers": [
+        "confirm_replace_all_dialog"
+      ]
+    },
+    {
+      "step_id": "run_tests_and_emit_report",
+      "action": "terminal.run",
+      "target": null,
+      "params": {
+        "command": "${test_command}",
+        "report_json_path": "${report_json_path}"
+      },
+      "wait_freeze_ms": 0,
+      "timeout_ms": 60000,
+      "interrupt_handlers": [
+        "emit_incident_and_delegate"
+      ]
+    }
+  ],
+  "postconditions": [
+    {
+      "kind": "window_title_contains",
+      "params": {
+        "substring": "${workspace_title}"
+      }
+    },
+    {
+      "kind": "process_exit_zero",
+      "params": {}
+    },
+    {
+      "kind": "json_valid",
+      "params": {
+        "path": "${report_json_path}",
+        "required_keys": [
+          "ok",
+          "passed"
+        ]
+      }
+    },
+    {
+      "kind": "file_nonempty",
+      "params": {
+        "path": "${report_json_path}",
+        "min_bytes": 1
+      }
+    }
+  ],
+  "stats": {
+    "runs": 5,
+    "successes": 5,
+    "failures": 0,
+    "consecutive_failures": 0,
+    "avg_latency_ms": 21.8,
+    "cloud_calls_saved": 10,
+    "last_verified_ms": 1735689600000
+  },
+  "tags": [
+    "hybrid",
+    "ide",
+    "search-replace",
+    "refactor",
+    "tests"
+  ]
+}

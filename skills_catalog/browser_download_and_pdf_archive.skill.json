@@ -1,0 +1,213 @@
+{
+  "skill_id": "browser_download_and_pdf_archive",
+  "name": "Browser Download & PDF Archive",
+  "version": 1,
+  "description": "Navigate to an invoice or report URL, verify the download indicator via dom_selector_visible, export and save the PDF archive plus a JSON receipt, and verify dom_selector_visible, file_exists, file_nonempty, and json_valid.",
+  "app_scope": "browser",
+  "status": "verified",
+  "parameters": [
+    {
+      "name": "report_url",
+      "param_type": "string",
+      "required": true,
+      "default": "https://invoices.example.local/archive",
+      "description": "Target invoice or report URL to open in the browser."
+    },
+    {
+      "name": "download_selector",
+      "param_type": "string",
+      "required": false,
+      "default": "[data-testid='download-ready']",
+      "description": "DOM selector indicating the PDF download action or completion state is visible."
+    },
+    {
+      "name": "pdf_output_path",
+      "param_type": "string",
+      "required": true,
+      "default": null,
+      "description": "Destination local file path for the archived PDF document."
+    },
+    {
+      "name": "receipt_json_path",
+      "param_type": "string",
+      "required": true,
+      "default": null,
+      "description": "Destination local file path for the JSON archive receipt."
+    },
+    {
+      "name": "min_bytes",
+      "param_type": "integer",
+      "required": false,
+      "default": 64,
+      "description": "Minimum expected file size in bytes for the archived PDF."
+    }
+  ],
+  "preconditions": [
+    {
+      "kind": "dom_selector_visible",
+      "params": {
+        "selector": "body"
+      }
+    }
+  ],
+  "steps": [
+    {
+      "step_id": "navigate_invoice_page",
+      "action": "navigate",
+      "target": null,
+      "params": {
+        "url": "${report_url}"
+      },
+      "wait_freeze_ms": 400,
+      "timeout_ms": 10000,
+      "interrupt_handlers": [
+        "dismiss_cookie_banner",
+        "dismiss_session_modal"
+      ]
+    },
+    {
+      "step_id": "click_download_pdf",
+      "action": "click_selector",
+      "target": {
+        "target_id": "invoice_pdf_download_btn",
+        "description": "Download PDF button on the invoice or report page",
+        "resolvers": [
+          {
+            "type": "dom",
+            "params": {
+              "selector": "${download_selector}"
+            }
+          },
+          {
+            "type": "template",
+            "params": {
+              "template_path": "templates/invoice_pdf_download_btn.png",
+              "threshold": 0.84
+            }
+          },
+          {
+            "type": "ocr",
+            "params": {
+              "expected": [
+                "Download PDF",
+                "Export PDF"
+              ]
+            }
+          },
+          {
+            "type": "vision_grounding",
+            "params": {
+              "description": "Download PDF button in the top-right invoice header",
+              "x_norm": 810,
+              "y_norm": 210
+            }
+          }
+        ]
+      },
+      "params": {
+        "selector": "${download_selector}"
+      },
+      "wait_freeze_ms": 300,
+      "timeout_ms": 8000,
+      "interrupt_handlers": [
+        "dismiss_download_notice"
+      ]
+    },
+    {
+      "step_id": "archive_pdf_and_receipt",
+      "action": "click_selector",
+      "target": {
+        "target_id": "archive_confirm_btn",
+        "description": "Confirm PDF archive and emit receipt JSON button",
+        "resolvers": [
+          {
+            "type": "dom",
+            "params": {
+              "selector": "button[data-testid='archive-pdf-confirm']"
+            }
+          },
+          {
+            "type": "template",
+            "params": {
+              "template_path": "templates/archive_confirm_btn.png",
+              "threshold": 0.84
+            }
+          },
+          {
+            "type": "ocr",
+            "params": {
+              "expected": [
+                "Save Archive",
+                "Confirm Download"
+              ]
+            }
+          },
+          {
+            "type": "vision_grounding",
+            "params": {
+              "description": "Save Archive confirmation button in the download bar",
+              "x_norm": 820,
+              "y_norm": 840
+            }
+          }
+        ]
+      },
+      "params": {
+        "pdf_output_path": "${pdf_output_path}",
+        "receipt_json_path": "${receipt_json_path}"
+      },
+      "wait_freeze_ms": 350,
+      "timeout_ms": 10000,
+      "interrupt_handlers": [
+        "dismiss_download_notice"
+      ]
+    }
+  ],
+  "postconditions": [
+    {
+      "kind": "dom_selector_visible",
+      "params": {
+        "selector": "${download_selector}"
+      }
+    },
+    {
+      "kind": "file_exists",
+      "params": {
+        "path": "${pdf_output_path}"
+      }
+    },
+    {
+      "kind": "file_nonempty",
+      "params": {
+        "path": "${pdf_output_path}",
+        "min_bytes": "${min_bytes}"
+      }
+    },
+    {
+      "kind": "json_valid",
+      "params": {
+        "path": "${receipt_json_path}",
+        "required_keys": [
+          "ok",
+          "pdf_path"
+        ]
+      }
+    }
+  ],
+  "stats": {
+    "runs": 4,
+    "successes": 4,
+    "failures": 0,
+    "consecutive_failures": 0,
+    "avg_latency_ms": 19.2,
+    "cloud_calls_saved": 8,
+    "last_verified_ms": 1735689600000
+  },
+  "tags": [
+    "browser",
+    "download",
+    "pdf",
+    "archive",
+    "receipt"
+  ]
+}

@@ -1,0 +1,81 @@
+{
+  "skill_id": "desktop_save_as_document",
+  "app_scope": "desktop",
+  "execution_env": "deterministic_offline_sandbox",
+  "live_cloud_run": false,
+  "reproduce_command": "python -B -X utf8 examples/distill_catalog_suite.py",
+  "exploration_trace": [
+    {
+      "step_id": "trigger_save_dialog",
+      "action": "key_chord",
+      "target_id": null,
+      "resolvers_captured": [],
+      "used_cloud_grounding": false
+    },
+    {
+      "step_id": "fill_output_path",
+      "action": "type_text",
+      "target_id": "save_as_filename_edit",
+      "resolvers_captured": [
+        "uia",
+        "template",
+        "ocr",
+        "vision_grounding"
+      ],
+      "used_cloud_grounding": true
+    },
+    {
+      "step_id": "confirm_save_button",
+      "action": "click",
+      "target_id": "save_as_confirm_btn",
+      "resolvers_captured": [
+        "uia",
+        "template",
+        "ocr",
+        "vision_grounding"
+      ],
+      "used_cloud_grounding": true
+    }
+  ],
+  "compilation": {
+    "parameter_names": [
+      "window_title",
+      "output_path",
+      "min_bytes"
+    ],
+    "template_patches_cropped": 2,
+    "maa_node_count": 3,
+    "maa_node_names": [
+      "trigger_save_dialog",
+      "fill_output_path",
+      "confirm_save_button"
+    ]
+  },
+  "verification_gate": {
+    "negative_probe": {
+      "ok": false,
+      "status_remained": "candidate",
+      "failed_kinds": [
+        "file_exists",
+        "file_nonempty"
+      ]
+    },
+    "positive_probe": {
+      "ok": true,
+      "promoted_status": "verified",
+      "passed_kinds": [
+        "file_exists",
+        "file_nonempty"
+      ]
+    }
+  },
+  "replay_amortization": {
+    "cloud_calls_explore": 2,
+    "cloud_calls_replay": 0,
+    "deterministic_execution_ratio_replay": 1.0,
+    "drift_injected_step": "confirm_save_button",
+    "self_heal_cloud_calls": 1,
+    "self_healed_version": 2,
+    "post_heal_cloud_calls": 0
+  }
+}

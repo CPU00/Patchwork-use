@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 from typing import Any
@@ -23,7 +24,13 @@ EXPECTED_CATALOG_SKILLS: tuple[str, ...] = (
     "browser_web_form_and_export",
     "windows_app_launch_and_healthcheck",
     "git_ci_build_verify_loop",
+    "excel_csv_table_cleanup_and_export",
+    "browser_download_and_pdf_archive",
+    "ide_search_replace_and_run_tests",
+    "desktop_batch_screenshot_and_archive",
 )
+
+HOST_PATH_LEAK_RE = re.compile(r"(?:[A-Za-z]:[/\\]|/Users/|/home/|/tmp/|AppData[/\\]Local[/\\]Temp)")
 
 
 def _run_example_script(script_rel: str) -> dict[str, Any]:
@@ -122,11 +129,74 @@ def test_distill_02_web_form_and_csv_export_example() -> None:
 def test_distill_03_mcp_agent_skill_workflow_example() -> None:
     payload = _run_example_script("examples/distill_03_mcp_agent_skill_workflow.py")
     assert payload["ok"] is True
-    assert payload["catalog_skills_found"] >= 4
+    assert payload["catalog_skills_found"] >= 8
     assert payload["executed_skill_id"] == "desktop_save_as_document"
     assert payload["skill_run_ok"] is True
     assert payload["skill_run_cloud_calls"] == 0
     assert payload["verification_ok"] is True
+
+
+@pytest.mark.parametrize("skill_id", EXPECTED_CATALOG_SKILLS)
+def test_catalog_distillation_provenance_record(skill_id: str) -> None:
+    record_path = CATALOG_DIR / "records" / f"{skill_id}.distillation.json"
+    assert record_path.is_file(), f"Missing provenance record: {record_path}"
+
+    raw_text = record_path.read_text(encoding="utf-8")
+    assert HOST_PATH_LEAK_RE.search(raw_text) is None, f"Host path leak found in {record_path}"
+
+    rec = json.loads(raw_text)
+    assert rec["skill_id"] == skill_id
+    assert rec["execution_env"] == "deterministic_offline_sandbox"
+    assert rec["live_cloud_run"] is False
+    assert rec["reproduce_command"] == "python -B -X utf8 examples/distill_catalog_suite.py"
+    assert isinstance(rec["exploration_trace"], list)
+    assert len(rec["exploration_trace"]) >= 2
+
+    comp = rec["compilation"]
+    assert len(comp["parameter_names"]) >= 2
+    assert comp["template_patches_cropped"] >= 1
+    assert comp["maa_node_count"] == len(comp["maa_node_names"])
+    assert comp["maa_node_count"] >= 2
+
+    gate = rec["verification_gate"]
+    assert gate["negative_probe"]["ok"] is False
+    assert gate["negative_probe"]["status_remained"] == "candidate"
+    assert len(gate["negative_probe"]["failed_kinds"]) >= 1
+    assert gate["positive_probe"]["ok"] is True
+    assert gate["positive_probe"]["promoted_status"] == "verified"
+    assert len(gate["positive_probe"]["passed_kinds"]) >= 2
+
+    amort = rec["replay_amortization"]
+    assert amort["cloud_calls_explore"] >= 2
+    assert amort["cloud_calls_replay"] == 0
+    assert amort["deterministic_execution_ratio_replay"] == 1.0
+    assert isinstance(amort["drift_injected_step"], str) and amort["drift_injected_step"]
+    assert amort["self_heal_cloud_calls"] == 1
+    assert amort["self_healed_version"] == 2
+    assert amort["post_heal_cloud_calls"] == 0
+
+
+def test_distillation_log_mentions_all_catalog_skills() -> None:
+    log_path = CATALOG_DIR / "DISTILLATION-LOG.md"
+    assert log_path.is_file(), f"Missing distillation log: {log_path}"
+    content = log_path.read_text(encoding="utf-8")
+    assert "deterministic_offline_sandbox" in content
+    for skill_id in EXPECTED_CATALOG_SKILLS:
+        assert skill_id in content, f"DISTILLATION-LOG.md missing {skill_id}"
+
+
+def test_distill_catalog_suite_example() -> None:
+    payload = _run_example_script("examples/distill_catalog_suite.py")
+    assert payload["ok"] is True
+    assert payload["execution_env"] == "deterministic_offline_sandbox"
+    assert payload["live_cloud_run"] is False
+    assert payload["records_written"] is False
+    assert payload["skills_verified"] == len(EXPECTED_CATALOG_SKILLS)
+    assert payload["total_cloud_calls_replay"] == 0
+    assert payload["total_self_heal_cloud_calls"] == len(EXPECTED_CATALOG_SKILLS)
+    assert payload["total_post_heal_cloud_calls"] == 0
+    listed_ids = {item["skill_id"] for item in payload["skills"]}
+    assert listed_ids == set(EXPECTED_CATALOG_SKILLS)
 
 
 def test_cli_skill_list_and_export_maa_for_bundled_catalog(

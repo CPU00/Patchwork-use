@@ -1,0 +1,239 @@
+{
+  "skill_id": "desktop_batch_screenshot_and_archive",
+  "name": "Desktop Batch Screenshot & Archive",
+  "version": 1,
+  "description": "Focus a target desktop window, trigger a view scroll and capture transition verifying quantitative visual change via roi_mad_above, save the PNG screenshot and archive manifest JSON, and verify roi_mad_above, file_exists, and json_valid.",
+  "app_scope": "desktop",
+  "status": "verified",
+  "parameters": [
+    {
+      "name": "window_title",
+      "param_type": "string",
+      "required": true,
+      "default": "Document Viewer",
+      "description": "Expected desktop window title substring to focus before capturing."
+    },
+    {
+      "name": "screenshot_path",
+      "param_type": "string",
+      "required": true,
+      "default": null,
+      "description": "Destination file path for the captured PNG screenshot."
+    },
+    {
+      "name": "manifest_json_path",
+      "param_type": "string",
+      "required": true,
+      "default": null,
+      "description": "Destination file path for the screenshot archive manifest JSON."
+    },
+    {
+      "name": "min_roi_mad",
+      "param_type": "number",
+      "required": false,
+      "default": 2.0,
+      "description": "Minimum localized ROI mean absolute difference confirming visual transition."
+    }
+  ],
+  "preconditions": [
+    {
+      "kind": "window_title_contains",
+      "params": {
+        "substring": "${window_title}"
+      }
+    }
+  ],
+  "steps": [
+    {
+      "step_id": "focus_capture_window",
+      "action": "focus_window",
+      "target": {
+        "target_id": "capture_target_window",
+        "description": "Target desktop window frame for batch screenshot capture",
+        "resolvers": [
+          {
+            "type": "uia",
+            "params": {
+              "name": "${window_title}",
+              "control_type": "Window"
+            }
+          },
+          {
+            "type": "template",
+            "params": {
+              "template_path": "templates/capture_target_window.png",
+              "threshold": 0.82
+            }
+          },
+          {
+            "type": "ocr",
+            "params": {
+              "expected": [
+                "${window_title}"
+              ]
+            }
+          },
+          {
+            "type": "vision_grounding",
+            "params": {
+              "description": "Desktop window titlebar matching ${window_title}",
+              "x_norm": 500,
+              "y_norm": 40
+            }
+          }
+        ]
+      },
+      "params": {
+        "window_title": "${window_title}"
+      },
+      "wait_freeze_ms": 250,
+      "timeout_ms": 8000,
+      "interrupt_handlers": [
+        "dismiss_notification_toast"
+      ]
+    },
+    {
+      "step_id": "scroll_and_capture_frame",
+      "action": "click",
+      "target": {
+        "target_id": "next_page_capture_btn",
+        "description": "Next page / scroll trigger button that advances the viewport before capture",
+        "resolvers": [
+          {
+            "type": "uia",
+            "params": {
+              "name": "Next Page",
+              "control_type": "Button",
+              "automation_id": "btn_next_page"
+            }
+          },
+          {
+            "type": "template",
+            "params": {
+              "template_path": "templates/next_page_capture_btn.png",
+              "threshold": 0.84
+            }
+          },
+          {
+            "type": "ocr",
+            "params": {
+              "expected": [
+                "Next Page",
+                "Capture"
+              ]
+            }
+          },
+          {
+            "type": "vision_grounding",
+            "params": {
+              "description": "Next Page navigation button at the bottom of the viewer viewport",
+              "x_norm": 680,
+              "y_norm": 860
+            }
+          }
+        ]
+      },
+      "params": {
+        "screenshot_path": "${screenshot_path}"
+      },
+      "wait_freeze_ms": 300,
+      "timeout_ms": 8000,
+      "interrupt_handlers": [
+        "dismiss_notification_toast"
+      ]
+    },
+    {
+      "step_id": "save_archive_manifest",
+      "action": "click",
+      "target": {
+        "target_id": "save_manifest_btn",
+        "description": "Save archive manifest button in the capture toolbar",
+        "resolvers": [
+          {
+            "type": "uia",
+            "params": {
+              "name": "Save Manifest",
+              "control_type": "Button",
+              "automation_id": "btn_save_manifest"
+            }
+          },
+          {
+            "type": "template",
+            "params": {
+              "template_path": "templates/save_manifest_btn.png",
+              "threshold": 0.84
+            }
+          },
+          {
+            "type": "ocr",
+            "params": {
+              "expected": [
+                "Save Manifest",
+                "Archive"
+              ]
+            }
+          },
+          {
+            "type": "vision_grounding",
+            "params": {
+              "description": "Save Manifest button on the right side of the capture toolbar",
+              "x_norm": 840,
+              "y_norm": 860
+            }
+          }
+        ]
+      },
+      "params": {
+        "manifest_json_path": "${manifest_json_path}"
+      },
+      "wait_freeze_ms": 200,
+      "timeout_ms": 6000,
+      "interrupt_handlers": [
+        "confirm_overwrite_dialog"
+      ]
+    }
+  ],
+  "postconditions": [
+    {
+      "kind": "roi_mad_above",
+      "params": {
+        "x_norm": 500,
+        "y_norm": 500,
+        "radius_px": 48,
+        "threshold": "${min_roi_mad}"
+      }
+    },
+    {
+      "kind": "file_exists",
+      "params": {
+        "path": "${screenshot_path}"
+      }
+    },
+    {
+      "kind": "json_valid",
+      "params": {
+        "path": "${manifest_json_path}",
+        "required_keys": [
+          "window_title",
+          "frames_captured"
+        ]
+      }
+    }
+  ],
+  "stats": {
+    "runs": 5,
+    "successes": 5,
+    "failures": 0,
+    "consecutive_failures": 0,
+    "avg_latency_ms": 15.1,
+    "cloud_calls_saved": 15,
+    "last_verified_ms": 1735689600000
+  },
+  "tags": [
+    "desktop",
+    "screenshot",
+    "batch",
+    "archive",
+    "roi-mad"
+  ]
+}

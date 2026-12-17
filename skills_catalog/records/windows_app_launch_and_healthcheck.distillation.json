@@ -1,0 +1,74 @@
+{
+  "skill_id": "windows_app_launch_and_healthcheck",
+  "app_scope": "desktop",
+  "execution_env": "deterministic_offline_sandbox",
+  "live_cloud_run": false,
+  "reproduce_command": "python -B -X utf8 examples/distill_catalog_suite.py",
+  "exploration_trace": [
+    {
+      "step_id": "focus_target_window",
+      "action": "focus_window",
+      "target_id": "app_main_window",
+      "resolvers_captured": [
+        "uia",
+        "template",
+        "ocr",
+        "vision_grounding"
+      ],
+      "used_cloud_grounding": true
+    },
+    {
+      "step_id": "verify_ui_ready",
+      "action": "wait_ready",
+      "target_id": "app_ready_indicator",
+      "resolvers_captured": [
+        "uia",
+        "template",
+        "ocr",
+        "vision_grounding"
+      ],
+      "used_cloud_grounding": true
+    }
+  ],
+  "compilation": {
+    "parameter_names": [
+      "window_title",
+      "ready_log_path",
+      "launch_command"
+    ],
+    "template_patches_cropped": 2,
+    "maa_node_count": 2,
+    "maa_node_names": [
+      "focus_target_window",
+      "verify_ui_ready"
+    ]
+  },
+  "verification_gate": {
+    "negative_probe": {
+      "ok": false,
+      "status_remained": "candidate",
+      "failed_kinds": [
+        "file_exists",
+        "file_nonempty"
+      ]
+    },
+    "positive_probe": {
+      "ok": true,
+      "promoted_status": "verified",
+      "passed_kinds": [
+        "window_title_contains",
+        "file_exists",
+        "file_nonempty"
+      ]
+    }
+  },
+  "replay_amortization": {
+    "cloud_calls_explore": 2,
+    "cloud_calls_replay": 0,
+    "deterministic_execution_ratio_replay": 1.0,
+    "drift_injected_step": "verify_ui_ready",
+    "self_heal_cloud_calls": 1,
+    "self_healed_version": 2,
+    "post_heal_cloud_calls": 0
+  }
+}
