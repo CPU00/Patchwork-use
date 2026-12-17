@@ -19,6 +19,7 @@ from typing import Any
 import uuid
 
 from .cost_guard import CostGuard
+from .policy import ActionSideEffect, SecurityPolicyEngine, TrustLevel
 
 PRIORITY_EMERGENCY_STOP: int = 1000
 PRIORITY_HUMAN: int = 900
@@ -404,6 +405,12 @@ class ActionIntent:
     dry_run: bool | None = None
     cancel_event: threading.Event | None = None
     max_revision_skew: int | None = None
+    trust_level: TrustLevel = "system"
+    side_effect: ActionSideEffect = "read_only"
+    approval_token: str | None = None
+    context_texts: list[str] = field(default_factory=list)
+    structured_box_norm: tuple[int, int, int, int] | None = None
+    visual_box_norm: tuple[int, int, int, int] | None = None
 
 
 @dataclass(slots=True)
@@ -429,12 +436,16 @@ class ActionGateway:
         world_state: WorldStateStore | None = None,
         cost_guard: CostGuard | None = None,
         dry_run: bool = True,
+        policy_engine: SecurityPolicyEngine | None = None,
     ) -> None:
         self.lease_manager: LeaseManager = lease_manager if lease_manager is not None else LeaseManager()
         self.world_state: WorldStateStore = (
             world_state if world_state is not None else WorldStateStore(dry_run=dry_run)
         )
         self.cost_guard: CostGuard | None = cost_guard
+        self.policy_engine: SecurityPolicyEngine = (
+            policy_engine if policy_engine is not None else SecurityPolicyEngine()
+        )
         self.dry_run: bool = bool(dry_run)
         self._cancel_lock = threading.RLock()
         self._cancel_tokens: dict[str, threading.Event] = {}
@@ -499,6 +510,34 @@ class ActionGateway:
                 action_id=intent.action_id,
                 lease_epoch=epoch,
                 world_revision=snap.revision,
+            )
+
+        # Gate 0: Code-enforced SecurityPolicyEngine check (always enforced, even under dry_run)
+        policy_decision = self.policy_engine.evaluate_intent(intent)
+        if not policy_decision.allowed:
+            effective_dry_run = bool(self.dry_run or intent.dry_run)
+            self.world_state.record_event(
+                "action_policy_blocked",
+                {
+                    "action_id": intent.action_id,
+                    "source": intent.source,
+                    "capability": intent.capability,
+                    "reason": policy_decision.reason,
+                },
+            )
+            return GatewayDecision(
+                ok=False,
+                executed=False,
+                dry_run=effective_dry_run,
+                blocked_reason=policy_decision.reason,
+                detail={
+                    "ok": False,
+                    "reason": policy_decision.reason,
+                    "policy": policy_decision.to_dict(),
+                },
+                action_id=intent.action_id,
+                lease_epoch=epoch,
+                world_revision=self.world_state.snapshot().revision,
             )
 
         # 2. Emergency stop / Human lock check

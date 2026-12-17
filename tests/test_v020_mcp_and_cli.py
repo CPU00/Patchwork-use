@@ -157,21 +157,27 @@ def test_mcp_protocol_handshake_and_ten_tools(tmp_path: Path) -> None:
         tools = list_resp["result"]["tools"]
         names = [t["name"] for t in tools]
         expected_names = [
-            "computer.observe",
-            "computer.inspect",
-            "computer.execute",
-            "task.submit",
-            "task.status",
-            "task.resume",
-            "task.cancel",
-            "skill.list",
-            "skill.run",
-            "incident.inspect",
+            "computer_observe",
+            "computer_inspect",
+            "computer_execute",
+            "task_submit",
+            "task_status",
+            "task_resume",
+            "task_cancel",
+            "skill_list",
+            "skill_run",
+            "incident_inspect",
+            "policy_inspect",
         ]
         assert names == expected_names
         assert all(isinstance(spec, McpToolSpec) for spec in server.tool_specs())
         for t in tools:
             assert t["inputSchema"]["type"] == "object"
+
+        # Legacy dotted alias compatibility in tools/call
+        pol_alias = _call_tool(server, 4, "policy.inspect", {})
+        assert pol_alias["isError"] is False
+        assert pol_alias["structuredContent"]["ok"] is True
 
         # Notification returns None
         assert server.handle_message({"jsonrpc": "2.0", "method": "notifications/initialized"}) is None

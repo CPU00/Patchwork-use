@@ -11,6 +11,7 @@ import time
 from typing import Any
 
 from ..adapters.base import SkillAdapter
+from ..core.policy import SecurityPolicyEngine
 from ..core.protocol import AdapterEvent, AdapterState, AdapterStatus
 
 DEFAULT_ALLOWED_COMMANDS: frozenset[str] = frozenset(
@@ -59,6 +60,7 @@ class CliCapabilityAdapter(SkillAdapter):
         max_read_bytes: int = 65_536,
         timeout_s: float = 15.0,
         working_dir: str | Path | None = None,
+        policy_engine: SecurityPolicyEngine | None = None,
     ) -> None:
         self.allowed_commands: frozenset[str] = (
             frozenset(_normalize_exe_name(c) for c in allowed_commands if c.strip())
@@ -69,6 +71,9 @@ class CliCapabilityAdapter(SkillAdapter):
         self.max_read_bytes: int = max(1, int(max_read_bytes))
         self.timeout_s: float = max(0.1, float(timeout_s))
         self.working_dir: Path | None = Path(working_dir) if working_dir is not None else None
+        self.policy_engine: SecurityPolicyEngine = (
+            policy_engine if policy_engine is not None else SecurityPolicyEngine()
+        )
 
         self._state: AdapterState = "IDLE"
         self._active_task: str = ""
@@ -175,6 +180,46 @@ class CliCapabilityAdapter(SkillAdapter):
                 "dry_run": eff_dry_run,
             }
 
+        raw_cmd = options.get("command")
+        cmd_for_policy: str | list[str] = (
+            raw_cmd if isinstance(raw_cmd, str) and not options.get("args") else argv
+        )
+        policy_dec = self.policy_engine.evaluate_command(cmd_for_policy)
+        if not policy_dec.allowed:
+            self._log(f"terminal.run policy blocked: {policy_dec.reason}")
+            self._emit_event(
+                "command_blocked",
+                task_name="terminal.run",
+                node_name=exe,
+                detail={"executable": exe, "command": argv, "policy": policy_dec.to_dict()},
+            )
+            return {
+                "ok": False,
+                "capability": "terminal.run",
+                "reason": policy_dec.reason,
+                "policy": policy_dec.to_dict(),
+                "executable": exe,
+                "command": argv,
+                "dry_run": eff_dry_run,
+            }
+
+        cwd_val = options.get("cwd")
+        if cwd_val is not None:
+            cwd_path = self._resolve_path(cwd_val)
+            if cwd_path is not None:
+                cwd_dec = self.policy_engine.evaluate_path(cwd_path, is_write=False)
+                if not cwd_dec.allowed:
+                    self._log(f"terminal.run cwd blocked: {cwd_dec.reason}")
+                    return {
+                        "ok": False,
+                        "capability": "terminal.run",
+                        "reason": cwd_dec.reason,
+                        "policy": cwd_dec.to_dict(),
+                        "executable": exe,
+                        "command": argv,
+                        "dry_run": eff_dry_run,
+                    }
+
         if eff_dry_run:
             self._log(f"terminal.run simulated: {argv}")
             self._emit_event(
@@ -260,6 +305,22 @@ class CliCapabilityAdapter(SkillAdapter):
                 "capability": "file.exists",
                 "reason": "MISSING_PATH",
             }
+        policy_dec = self.policy_engine.evaluate_path(p, is_write=False)
+        if not policy_dec.allowed:
+            self._log(f"file.exists policy blocked: {policy_dec.reason}")
+            self._emit_event(
+                "path_blocked",
+                task_name="file.exists",
+                node_name="file.exists",
+                detail={"path": str(p), "policy": policy_dec.to_dict()},
+            )
+            return {
+                "ok": False,
+                "capability": "file.exists",
+                "reason": policy_dec.reason,
+                "policy": policy_dec.to_dict(),
+                "path": str(p),
+            }
         exists = p.exists()
         return {
             "ok": True,
@@ -277,6 +338,22 @@ class CliCapabilityAdapter(SkillAdapter):
                 "ok": False,
                 "capability": "file.read",
                 "reason": "MISSING_PATH",
+            }
+        policy_dec = self.policy_engine.evaluate_path(p, is_write=False)
+        if not policy_dec.allowed:
+            self._log(f"file.read policy blocked: {policy_dec.reason}")
+            self._emit_event(
+                "path_blocked",
+                task_name="file.read",
+                node_name="file.read",
+                detail={"path": str(p), "policy": policy_dec.to_dict()},
+            )
+            return {
+                "ok": False,
+                "capability": "file.read",
+                "reason": policy_dec.reason,
+                "policy": policy_dec.to_dict(),
+                "path": str(p),
             }
         if not p.exists() or not p.is_file():
             return {
@@ -313,6 +390,22 @@ class CliCapabilityAdapter(SkillAdapter):
                 "ok": False,
                 "capability": "file.csv_inspect",
                 "reason": "MISSING_PATH",
+            }
+        policy_dec = self.policy_engine.evaluate_path(p, is_write=False)
+        if not policy_dec.allowed:
+            self._log(f"file.csv_inspect policy blocked: {policy_dec.reason}")
+            self._emit_event(
+                "path_blocked",
+                task_name="file.csv_inspect",
+                node_name="file.csv_inspect",
+                detail={"path": str(p), "policy": policy_dec.to_dict()},
+            )
+            return {
+                "ok": False,
+                "capability": "file.csv_inspect",
+                "reason": policy_dec.reason,
+                "policy": policy_dec.to_dict(),
+                "path": str(p),
             }
         if not p.exists() or not p.is_file():
             return {
