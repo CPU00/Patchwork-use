@@ -21,6 +21,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+import threading
 import time
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 import urllib.error
@@ -237,7 +238,10 @@ class DeixisConfig:
 
         eff_url = server_url
         if eff_url is None:
-            env_url = os.environ.get("PATCHWORK_LOCAL_VLM_URL", "").strip()
+            env_url = (
+                os.environ.get("PATCHWORK_LOCAL_VLM_URL", "").strip()
+                or os.environ.get("PATCHWORK_LOCAL_VLM_BASE_URL", "").strip()
+            )
             eff_url = env_url or None
 
         return cls(
@@ -555,11 +559,12 @@ class DeixisLocalClient:
         t0: float,
     ) -> GroundingResult:
         base_url = (self.config.server_url or "").rstrip("/")
-        url = (
-            base_url
-            if base_url.endswith("/v1/chat/completions")
-            else f"{base_url}/v1/chat/completions"
-        )
+        if base_url.endswith("/v1/chat/completions"):
+            url = base_url
+        elif base_url.endswith("/v1"):
+            url = f"{base_url}/chat/completions"
+        else:
+            url = f"{base_url}/v1/chat/completions"
         b64 = base64.b64encode(png_bytes).decode("ascii")
         payload = {
             "model": "deixis-0.8b",
@@ -973,12 +978,82 @@ def parse_vlm_grounding_output(
     )
 
 
+_NON_RETRYABLE_STATUS_CODES: frozenset[int] = frozenset({400, 401, 403, 404, 422})
+_QUOTA_TRANSIENT_STATUS_CODES: frozenset[int] = frozenset({408, 429, 502, 503, 504})
+_NON_RETRYABLE_TOKEN_RE = re.compile(
+    r"(?:\b400\b|\b401\b|\b403\b|\b404\b|\b422\b"
+    r"|invalid[_\s-]*argument|bad[_\s-]*request"
+    r"|permission[_\s-]*denied|unauthenticated|forbidden"
+    r"|not[_\s-]*found|api[_\s-]*key[_\s-]*(?:invalid|not[_\s-]*valid))",
+    re.IGNORECASE,
+)
+_QUOTA_TRANSIENT_TOKEN_RE = re.compile(
+    r"(?:\b429\b|\b502\b|\b503\b|\b504\b"
+    r"|resource[_\s-]*exhausted|quota|rate[_\s-]*limit|ratelimit|too[_\s-]*many[_\s-]*requests"
+    r"|service[_\s-]*unavailable|\bunavailable\b|bad[_\s-]*gateway|gateway[_\s-]*timeout"
+    r"|timed[_\s-]*out|\btimeout\b|deadline[_\s-]*exceeded|temporarily[_\s-]*unavailable"
+    r"|connection[_\s-]*reset|\boverloaded\b)",
+    re.IGNORECASE,
+)
+
+
+_FREE_TIER_UNAVAILABLE_RE = re.compile(
+    r"\bnot[_\s-]+(?:enabled|available)[_\s-]+on[_\s-]+free[_\s-]+tier\b",
+    re.IGNORECASE,
+)
+_HARD_NON_RETRYABLE_FOR_FREE_TIER_RE = re.compile(
+    r"(?:\b(?:400|401|404|422)\b|invalid[_\s-]*argument|bad[_\s-]*request"
+    r"|unauthenticated|not[_\s-]*found|api[_\s-]*key[_\s-]*(?:invalid|not[_\s-]*valid))",
+    re.IGNORECASE,
+)
+
+
+def is_quota_or_transient_error(exc: BaseException) -> bool:
+    """Return True ONLY for 429 / quota / rate-limit / 502-504 / transient / free-tier model-disabled errors."""
+    if isinstance(exc, (ValueError, TypeError, KeyError, AttributeError, AssertionError, LookupError)):
+        return False
+    if isinstance(exc, TimeoutError):
+        return True
+
+    status = str(getattr(exc, "status", "") or "")
+    combined = f"{type(exc).__name__} {status} {exc}"
+    code = getattr(exc, "code", None)
+    has_hard_client_code = (
+        isinstance(code, int)
+        and not isinstance(code, bool)
+        and code in {400, 401, 404, 422}
+    )
+    if (
+        not has_hard_client_code
+        and not _HARD_NON_RETRYABLE_FOR_FREE_TIER_RE.search(combined)
+        and _FREE_TIER_UNAVAILABLE_RE.search(combined)
+    ):
+        return True
+
+    if isinstance(code, int) and not isinstance(code, bool):
+        if code in _NON_RETRYABLE_STATUS_CODES:
+            return False
+        if code in _QUOTA_TRANSIENT_STATUS_CODES:
+            return True
+
+    if _NON_RETRYABLE_TOKEN_RE.search(combined):
+        return False
+    if _QUOTA_TRANSIENT_TOKEN_RE.search(combined):
+        return True
+    return False
+
+
+class _TierKeyUnavailableError(RuntimeError):
+    """Internal signal when a tier API key could not be resolved."""
+
+
 class RoboticsER2Client:
     """Cloud ``gemini-robotics-er-2-preview`` UI grounding client.
 
     Defaults to free-tier key first (``GEMINI_API_KEY_FREE``) with automatic
-    fallback to paid-tier key (``GEMINI_API_KEY_PAID``) on 429 / quota /
-    permission / API errors. Raw API keys are NEVER logged or returned.
+    fallback to paid-tier key (``GEMINI_API_KEY_PAID``) ONLY on quota / rate-limit /
+    502-504 / transient errors, gated by optional ``budget_controller``.
+    Raw API keys are NEVER logged or returned.
     """
 
     def __init__(
@@ -990,6 +1065,7 @@ class RoboticsER2Client:
         api_key_resolver: ApiKeyResolver | None = None,
         default_proxy: str | None = None,
         usage_path: Path | None = None,
+        budget_controller: Any | None = None,
     ) -> None:
         self.config = config if config is not None else RoboticsER2Config()
         if env_file is not None:
@@ -1002,8 +1078,40 @@ class RoboticsER2Client:
             api_key_resolver if api_key_resolver is not None else resolve_api_key
         )
         self._client_factory = client_factory
+        self.budget_controller: Any | None = budget_controller
+        self._clients: dict[tuple[KeyTier, str], tuple[Any, str, str, str]] = {}
+        self._client_lock = threading.Lock()
         self.last_tier_used: str = ""
         self.last_fallback_reason: str = ""
+
+    def _get_client_entry(self, tier: KeyTier) -> tuple[Any, str, str, str]:
+        cache_key = (tier, self.config.api_version)
+        with self._client_lock:
+            existing = self._clients.get(cache_key)
+            if existing is not None:
+                return existing
+
+            try:
+                api_key, key_source = self._api_key_resolver(tier, self.config.env_file)
+            except Exception as exc:  # noqa: BLE001
+                raise _TierKeyUnavailableError(f"{tier}_key_unavailable:{exc}") from exc
+
+            key_masked = mask_key(api_key)
+            if not self._clients:
+                normalize_proxy_env(self.config.default_proxy)
+
+            if self._client_factory is not None:
+                client = self._client_factory(api_key, self.config.api_version)
+            else:
+                from google import genai  # type: ignore[import-not-found]
+
+                client = genai.Client(
+                    api_key=api_key,
+                    http_options={"api_version": self.config.api_version},
+                )
+            entry = (client, api_key, key_masked, key_source)
+            self._clients[cache_key] = entry
+            return entry
 
     def _tiers_to_try(self) -> list[KeyTier]:
         tiers: list[KeyTier] = [self.config.tier]
@@ -1095,7 +1203,6 @@ class RoboticsER2Client:
                 reason="empty_target_desc",
             )
 
-        normalize_proxy_env(self.config.default_proxy)
         t0 = time.perf_counter()
         tiers = self._tiers_to_try()
         fallback_reason = ""
@@ -1107,10 +1214,36 @@ class RoboticsER2Client:
             last_tier = tier
             has_next = idx + 1 < len(tiers)
 
+            if tier == "paid" and self.budget_controller is not None:
+                auth = self.budget_controller.authorize_call(
+                    self.config.model,
+                    preferred_tier="paid",
+                )
+                if not auth.allowed:
+                    res = GroundingResult(
+                        ok=False,
+                        x_norm=None,
+                        y_norm=None,
+                        tier="robotics_er2",
+                        latency_ms=(time.perf_counter() - t0) * 1000.0,
+                        reason=f"budget_denied:{auth.reason}",
+                    )
+                    self.last_tier_used = tier
+                    self.last_fallback_reason = fallback_reason
+                    self._append_usage(
+                        tier_used=tier,
+                        fallback_reason=fallback_reason,
+                        key_masked="***",
+                        key_source="budget_controller",
+                        target_desc=target_desc,
+                        result=res,
+                    )
+                    return res
+
             try:
-                api_key, key_source = self._api_key_resolver(tier, self.config.env_file)
-            except Exception as exc:  # noqa: BLE001
-                last_key_error = f"{tier}_key_unavailable:{exc}"
+                client, api_key, key_masked, key_source = self._get_client_entry(tier)
+            except _TierKeyUnavailableError as exc:
+                last_key_error = str(exc)
                 if has_next:
                     fallback_reason = f"{tier}_key_unavailable:{type(exc).__name__}:{str(exc)[:200]}"
                     continue
@@ -1122,8 +1255,6 @@ class RoboticsER2Client:
                     latency_ms=(time.perf_counter() - t0) * 1000.0,
                     reason=last_key_error,
                 )
-
-            key_masked = mask_key(api_key)
 
             if jpg_bytes is None:
                 try:
@@ -1151,16 +1282,6 @@ class RoboticsER2Client:
 
             try:
                 from google.genai import types  # type: ignore[import-not-found]
-
-                if self._client_factory is not None:
-                    client = self._client_factory(api_key, self.config.api_version)
-                else:
-                    from google import genai  # type: ignore[import-not-found]
-
-                    client = genai.Client(
-                        api_key=api_key,
-                        http_options={"api_version": self.config.api_version},
-                    )
 
                 prompt = self.build_prompt(target_desc)
                 resp = client.models.generate_content(
@@ -1200,7 +1321,7 @@ class RoboticsER2Client:
                 return res
             except Exception as exc:  # noqa: BLE001
                 safe_err = str(exc).replace(api_key, key_masked)
-                if has_next:
+                if has_next and is_quota_or_transient_error(exc):
                     fallback_reason = f"{type(exc).__name__}:{safe_err[:200]}"
                     continue
                 res = GroundingResult(
@@ -1934,6 +2055,7 @@ __all__ = [
     "SomBoxLike",
     "build_grounding_provider_pool",
     "clamp_norm",
+    "is_quota_or_transient_error",
     "parse_deixis_output",
     "parse_robotics_er2_output",
     "parse_vlm_grounding_output",

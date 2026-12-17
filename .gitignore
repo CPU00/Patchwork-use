@@ -1,29 +1,148 @@
-# Python artifacts
+# ==========================================================================
+# Patchwork-Use .gitignore
+# Keep: source, tests, docs, skills_catalog/*.json, examples, .env.example
+# Never commit: secrets, runtime state (tasks/leases/vector DBs), recordings,
+#               incident bundles, screenshots captured at runtime, model weights
+# ==========================================================================
+
+# --- Python artifacts ------------------------------------------------------
 __pycache__/
 *.py[cod]
 *$py.class
+*.so
+*.pyd
 *.egg-info/
+*.egg
 .eggs/
 dist/
 build/
+wheels/
+pip-wheel-metadata/
+*.whl
+.installed.cfg
+
+# --- Virtual environments --------------------------------------------------
 .venv/
 venv/
+env/
+ENV/
+.python-version
+
+# --- Tool caches -----------------------------------------------------------
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
+.pyright/
+.pytype/
+.pyre/
+.hypothesis/
+.tox/
+.nox/
+.benchmarks/
+.testmondata
+.import_linter_cache/
 
-# Environment & secrets
+# --- Coverage reports ------------------------------------------------------
+.coverage
+.coverage.*
+coverage.xml
+coverage.json
+htmlcov/
+*.lcov
+
+# --- Environment & secrets -------------------------------------------------
 .env
 .env.*
 !.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+id_rsa*
+id_ed25519*
+credentials*.json
+service-account*.json
+*secret*.json
+.netrc
+.pypirc
 
-# Runtime state, databases, media, and logs
+# --- Runtime state, databases, and logs ------------------------------------
+# Default PATCHWORK_HOME (tasks.db, leases.db, incidents/, skills_registry/, STOP)
 .patchwork/
 *.db
 *.db-*
 *.sqlite
+*.sqlite-*
 *.sqlite3
-*.mp4
+*.sqlite3-*
+*-wal
+*-shm
 *.log
+logs/
 *.jsonl
+usage*.json
+incidents/
+skills_registry/
+STOP
+
+# --- Media: recordings, clips, runtime screenshots -------------------------
+*.mp4
+*.mkv
+*.webm
+*.avi
+*.mov
+*.h264
+*.wav
+*.pcm
+clips/
+recordings/
+screenshots/
+frames/
+
+# --- Local models & large binaries -----------------------------------------
+*.gguf
+*.safetensors
+*.onnx
+*.pt
+*.pth
+*.bin
+models/
+
+# --- Browser automation (Playwright) ---------------------------------------
+test-results/
+playwright-report/
+playwright/.cache/
+.playwright/
+
+# --- Notebooks -------------------------------------------------------------
+.ipynb_checkpoints/
+
+# --- IDE / editor ----------------------------------------------------------
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.iml
+*.swp
+*.swo
+*~
+.history/
+
+# --- OS artifacts ----------------------------------------------------------
+.DS_Store
+Thumbs.db
+ehthumbs.db
+desktop.ini
+$RECYCLE.BIN/
+# Windows reserved-name artifact accidentally created by `> nul` in some shells
 nul
+
+# --- Scratch / temporary ---------------------------------------------------
+tmp/
+temp/
+*.tmp
+*.bak
+*.orig
+
+# --- Local audit reports (keep local, never commit) ------------------------
+docs/audit/

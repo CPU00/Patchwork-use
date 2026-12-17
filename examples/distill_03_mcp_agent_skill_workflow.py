@@ -17,6 +17,7 @@ import tempfile
 from typing import Any
 
 from patchwork_use.agents import PatchworkMcpServer
+from patchwork_use.capabilities import CapabilityRegistry, TIER_P2_UIA
 from patchwork_use.core.gateway import ActionGateway
 from patchwork_use.runtime.task_engine import TaskEngine
 
@@ -39,8 +40,34 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="pw_distill_03_") as tmp_dir_str:
         work_dir = Path(tmp_dir_str)
         output_doc = work_dir / "quarterly_summary.md"
-        # Simulate the desktop application's Save As dialog flushing the saved document
-        output_doc.write_text("# Quarterly Summary\nStatus: Verified via MCP skill.run.\n", encoding="utf-8")
+
+        # Register real sandbox desktop capability handlers so dry_run=False executes
+        # through CapabilityRegistry + ActionGateway instead of skipping actuation.
+        sandbox_state: dict[str, Any] = {"typed_text": ""}
+        registry = CapabilityRegistry()
+
+        def _handle_key_chord(_params: dict[str, Any]) -> dict[str, Any]:
+            return {"ok": True, "dialog_opened": "Save As"}
+
+        def _handle_type_text(params: dict[str, Any]) -> dict[str, Any]:
+            sandbox_state["typed_text"] = str(params.get("text", ""))
+            return {"ok": True, "typed": sandbox_state["typed_text"]}
+
+        def _handle_click(_params: dict[str, Any]) -> dict[str, Any]:
+            target_str = str(sandbox_state.get("typed_text", "")).strip()
+            if not target_str:
+                return {"ok": False, "reason": "NO_OUTPUT_PATH_TYPED"}
+            target_path = Path(target_str)
+            target_path.parent.mkdir(parents=True, exist_ok=True)
+            target_path.write_text(
+                "# Quarterly Summary\nStatus: Verified via MCP skill_run.\n",
+                encoding="utf-8",
+            )
+            return {"ok": True, "saved_path": str(target_path)}
+
+        registry.register("key_chord", TIER_P2_UIA, "sandbox_desktop_uia", _handle_key_chord)
+        registry.register("type_text", TIER_P2_UIA, "sandbox_desktop_uia", _handle_type_text)
+        registry.register("click", TIER_P2_UIA, "sandbox_desktop_uia", _handle_click)
 
         gateway = ActionGateway(dry_run=False)
         gateway.world_state.update(active_hwnd=2048, active_window_title="Quarterly Summary - Document Editor")
@@ -49,6 +76,7 @@ def main() -> int:
             server = PatchworkMcpServer(
                 gateway=gateway,
                 task_engine=engine,
+                capability_registry=registry,
                 incident_root=work_dir / "incidents",
                 dry_run=False,
             )
@@ -100,6 +128,7 @@ def main() -> int:
                 and run_sc.get("ok") is True
                 and run_sc.get("executed") is True
                 and detail.get("ok") is True
+                and detail.get("execution_mode") == "verified"
                 and detail.get("cloud_calls") == 0
                 and verification.get("ok") is True
             )
@@ -111,6 +140,7 @@ def main() -> int:
                 "catalog_skills_found": len(catalog_skills),
                 "catalog_skill_ids": catalog_ids,
                 "executed_skill_id": run_sc.get("skill_id"),
+                "execution_mode": detail.get("execution_mode"),
                 "skill_run_ok": bool(run_sc.get("ok") and detail.get("ok")),
                 "skill_run_cloud_calls": detail.get("cloud_calls"),
                 "verification_ok": bool(verification.get("ok")),

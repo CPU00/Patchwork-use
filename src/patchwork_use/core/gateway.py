@@ -13,16 +13,27 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
+import os
 import threading
 import time
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 import uuid
 
-from .cost_guard import CostGuard
+from .cost_guard import BudgetExceededError, CostGuard
 from .policy import ActionSideEffect, SecurityPolicyEngine, TrustLevel
 
 if TYPE_CHECKING:
-    from ..runtime.cross_process_lease import CrossProcessLeaseStore
+    from ..runtime.cross_process_lease import CrossProcessLease, CrossProcessLeaseStore
+
+_OS_INPUT_CAPABILITY_PREFIXES: tuple[str, ...] = ("computer.", "desktop.", "input.")
+_READ_ONLY_OBSERVATION_CAPABILITIES: frozenset[str] = frozenset(
+    {
+        "computer.observe",
+        "computer.inspect",
+        "desktop.find_window",
+        "desktop.inspect_ui",
+    }
+)
 
 PRIORITY_EMERGENCY_STOP: int = 1000
 PRIORITY_HUMAN: int = 900
@@ -408,12 +419,13 @@ class ActionIntent:
     dry_run: bool | None = None
     cancel_event: threading.Event | None = None
     max_revision_skew: int | None = None
-    trust_level: TrustLevel = "system"
-    side_effect: ActionSideEffect = "read_only"
+    trust_level: TrustLevel = "model_inferred"
+    side_effect: ActionSideEffect = "local_write"
     approval_token: str | None = None
     context_texts: list[str] = field(default_factory=list)
     structured_box_norm: tuple[int, int, int, int] | None = None
     visual_box_norm: tuple[int, int, int, int] | None = None
+    resources: tuple[str, ...] = ()
 
 
 @dataclass(slots=True)
@@ -428,6 +440,7 @@ class GatewayDecision:
     action_id: str = ""
     lease_epoch: int = 0
     world_revision: int = 0
+    execution_mode: Literal["simulated", "executed", "verified", "blocked"] = "simulated"
 
 
 class ActionGateway:
@@ -456,6 +469,7 @@ class ActionGateway:
         self.dry_run: bool = bool(dry_run)
         self._cancel_lock = threading.RLock()
         self._cancel_tokens: dict[str, threading.Event] = {}
+        self._thread_xleases = threading.local()
 
     def register_cancel_token(self, call_id: str) -> threading.Event:
         """Create (or return existing) cancellation event registered under ``call_id``."""
@@ -502,27 +516,37 @@ class ActionGateway:
         intent: ActionIntent,
         executor: Callable[[], dict[str, Any]],
     ) -> GatewayDecision:
-        """Validate ``intent`` through all 7 gates and execute ``executor`` if permitted."""
+        """Validate ``intent`` through all safety gates and execute ``executor`` if permitted."""
         snap = self.world_state.snapshot()
         epoch = self.lease_manager.epoch
+        eff_dry_run = bool(self.dry_run or intent.dry_run)
 
-        # 1. CancelToken check
-        if self._is_cancelled(intent):
+        def _blocked(
+            reason: str,
+            *,
+            detail: dict[str, Any] | None = None,
+            lease_epoch: int | None = None,
+            world_revision: int | None = None,
+        ) -> GatewayDecision:
             return GatewayDecision(
                 ok=False,
                 executed=False,
-                dry_run=bool(self.dry_run or intent.dry_run),
-                blocked_reason="CANCELLED",
-                detail={"ok": False, "reason": "CANCELLED"},
+                dry_run=eff_dry_run,
+                blocked_reason=reason,
+                detail=detail if detail is not None else {"ok": False, "reason": reason},
                 action_id=intent.action_id,
-                lease_epoch=epoch,
-                world_revision=snap.revision,
+                lease_epoch=epoch if lease_epoch is None else lease_epoch,
+                world_revision=snap.revision if world_revision is None else world_revision,
+                execution_mode="blocked",
             )
+
+        # 1. CancelToken check
+        if self._is_cancelled(intent):
+            return _blocked("CANCELLED")
 
         # Gate 0: Code-enforced SecurityPolicyEngine check (always enforced, even under dry_run)
         policy_decision = self.policy_engine.evaluate_intent(intent)
         if not policy_decision.allowed:
-            effective_dry_run = bool(self.dry_run or intent.dry_run)
             self.world_state.record_event(
                 "action_policy_blocked",
                 {
@@ -532,226 +556,251 @@ class ActionGateway:
                     "reason": policy_decision.reason,
                 },
             )
-            return GatewayDecision(
-                ok=False,
-                executed=False,
-                dry_run=effective_dry_run,
-                blocked_reason=policy_decision.reason,
+            return _blocked(
+                policy_decision.reason,
                 detail={
                     "ok": False,
                     "reason": policy_decision.reason,
                     "policy": policy_decision.to_dict(),
                 },
-                action_id=intent.action_id,
-                lease_epoch=epoch,
                 world_revision=self.world_state.snapshot().revision,
             )
 
         # 2. Emergency stop / Human lock check
         if intent.source not in ("human", "emergency_stop"):
             if self.lease_manager.emergency_stopped:
-                return GatewayDecision(
-                    ok=False,
-                    executed=False,
-                    dry_run=bool(self.dry_run or intent.dry_run),
-                    blocked_reason="EMERGENCY_STOPPED",
-                    detail={"ok": False, "reason": "EMERGENCY_STOPPED"},
-                    action_id=intent.action_id,
-                    lease_epoch=epoch,
-                    world_revision=snap.revision,
-                )
+                return _blocked("EMERGENCY_STOPPED")
             if self.lease_manager.human_locked:
-                return GatewayDecision(
-                    ok=False,
-                    executed=False,
-                    dry_run=bool(self.dry_run or intent.dry_run),
-                    blocked_reason="HUMAN_LOCKED",
-                    detail={"ok": False, "reason": "HUMAN_LOCKED"},
-                    action_id=intent.action_id,
-                    lease_epoch=epoch,
-                    world_revision=snap.revision,
+                return _blocked("HUMAN_LOCKED")
+
+        # 2.2 Budget guard check
+        if self.cost_guard is not None and intent.source not in ("human", "emergency_stop"):
+            try:
+                self.cost_guard.check_budget()
+            except BudgetExceededError as exc:
+                return _blocked(
+                    "BUDGET_EXCEEDED",
+                    detail={"ok": False, "reason": "BUDGET_EXCEEDED", "error": str(exc)},
                 )
 
-        # 2.5 Cross-process lease / global takeover check
+        # 2.5 Cross-process lease / strict multi-resource mutual exclusion
+        cap_name = str(intent.capability or "").strip()
+        is_os_input = (
+            cap_name.startswith(_OS_INPUT_CAPABILITY_PREFIXES)
+            and cap_name not in _READ_ONLY_OBSERVATION_CAPABILITIES
+        )
+        raw_resources = {str(r).strip() for r in intent.resources if r and str(r).strip()}
+        if is_os_input:
+            raw_resources.add("desktop_input")
+        req_resources = tuple(sorted(raw_resources)) or (self.lease_resource_key,)
+        requires_lease_acquire = (intent.side_effect != "read_only") or is_os_input
         is_xlease = bool(intent.lease_id is not None and intent.lease_id.startswith("xlease_"))
+        ephemeral_leases: list[CrossProcessLease] = []
+        prev_held_snapshot: dict[str, CrossProcessLease] | None = None
+
         if self.cross_process_lease is not None and intent.source not in ("human", "emergency_stop"):
+            held_map: dict[str, CrossProcessLease] = getattr(self._thread_xleases, "held", {})
             if is_xlease:
-                x_valid, x_reason = self.cross_process_lease.validate(
-                    intent.lease_id,
-                    expected_epoch=intent.lease_epoch,
-                    resource_key=self.lease_resource_key,
-                )
+                for rk in req_resources:
+                    x_valid, x_reason = self.cross_process_lease.validate(
+                        intent.lease_id,
+                        expected_epoch=intent.lease_epoch,
+                        resource_key=rk,
+                    )
+                    if not x_valid:
+                        return _blocked(
+                            x_reason,
+                            detail={"ok": False, "reason": x_reason, "resource_key": rk},
+                        )
+            elif not requires_lease_acquire:
+                for rk in req_resources:
+                    x_valid, x_reason = self.cross_process_lease.validate(
+                        None,
+                        resource_key=rk,
+                    )
+                    if not x_valid:
+                        return _blocked(
+                            x_reason,
+                            detail={"ok": False, "reason": x_reason, "resource_key": rk},
+                        )
             else:
-                x_valid, x_reason = self.cross_process_lease.validate(
-                    None,
-                    resource_key=self.lease_resource_key,
-                )
-            if not x_valid:
-                return GatewayDecision(
-                    ok=False,
-                    executed=False,
-                    dry_run=bool(self.dry_run or intent.dry_run),
-                    blocked_reason=x_reason,
-                    detail={"ok": False, "reason": x_reason},
-                    action_id=intent.action_id,
-                    lease_epoch=epoch,
-                    world_revision=snap.revision,
+                for rk in req_resources:
+                    held_lease = held_map.get(rk)
+                    if held_lease is not None:
+                        x_valid, x_reason = self.cross_process_lease.validate(
+                            held_lease.lease_id,
+                            expected_epoch=held_lease.epoch,
+                            resource_key=rk,
+                        )
+                        if not x_valid:
+                            return _blocked(
+                                x_reason,
+                                detail={"ok": False, "reason": x_reason, "resource_key": rk},
+                            )
+                to_acquire = [rk for rk in req_resources if rk not in held_map]
+                if to_acquire:
+                    acq_owner = f"{intent.source}:pid{os.getpid()}"
+                    acq_prio = PRIORITY_LIVE if intent.source == "live" else PRIORITY_MACRO
+                    acquired, acq_reason, ephemeral_leases = self.cross_process_lease.acquire_many(
+                        owner=acq_owner,
+                        resources=to_acquire,
+                        priority=acq_prio,
+                        ttl_s=15.0,
+                    )
+                    if not acquired:
+                        return _blocked(
+                            acq_reason,
+                            detail={"ok": False, "reason": acq_reason, "resources": list(req_resources)},
+                        )
+                    prev_held_snapshot = dict(held_map)
+                    new_held = dict(held_map)
+                    for lease in ephemeral_leases:
+                        new_held[lease.resource_key] = lease
+                    self._thread_xleases.held = new_held
+
+        try:
+            # 3. ControlLease check
+            if not is_xlease and (intent.lease_id is not None or intent.lease_epoch is not None):
+                valid, lease_reason = self.lease_manager.is_valid(intent.lease_id, intent.lease_epoch)
+                if not valid:
+                    return _blocked(lease_reason, lease_epoch=self.lease_manager.epoch)
+
+            # 4. Deadline freshness check
+            if intent.deadline_ns is not None and time.monotonic_ns() > intent.deadline_ns:
+                return _blocked("DEADLINE_EXCEEDED")
+
+            # 5. Active window staleness check
+            if (
+                intent.expected_hwnd is not None
+                and intent.expected_hwnd != 0
+                and snap.active_hwnd != 0
+                and intent.expected_hwnd != snap.active_hwnd
+            ):
+                return _blocked(
+                    "STALE_WINDOW",
+                    detail={
+                        "ok": False,
+                        "reason": "STALE_WINDOW",
+                        "expected_hwnd": intent.expected_hwnd,
+                        "active_hwnd": snap.active_hwnd,
+                    },
                 )
 
-        # 3. ControlLease check
-        if not is_xlease and (intent.lease_id is not None or intent.lease_epoch is not None):
-            valid, lease_reason = self.lease_manager.is_valid(intent.lease_id, intent.lease_epoch)
-            if not valid:
+            # 6. Revision staleness check
+            if (
+                intent.observed_revision is not None
+                and intent.max_revision_skew is not None
+                and (snap.revision - intent.observed_revision) > intent.max_revision_skew
+            ):
+                return _blocked(
+                    "STALE_WORLD_REVISION",
+                    detail={
+                        "ok": False,
+                        "reason": "STALE_WORLD_REVISION",
+                        "observed_revision": intent.observed_revision,
+                        "current_revision": snap.revision,
+                        "max_revision_skew": intent.max_revision_skew,
+                    },
+                )
+
+            # 7. Effective dry_run check (NEVER invoke executor)
+            if eff_dry_run:
+                rev = self.world_state.record_event(
+                    "action_dry_run",
+                    {
+                        "action_id": intent.action_id,
+                        "source": intent.source,
+                        "capability": intent.capability,
+                        "target": intent.target,
+                    },
+                )
                 return GatewayDecision(
-                    ok=False,
+                    ok=True,
                     executed=False,
-                    dry_run=bool(self.dry_run or intent.dry_run),
-                    blocked_reason=lease_reason,
-                    detail={"ok": False, "reason": lease_reason},
+                    dry_run=True,
+                    blocked_reason="",
+                    detail={
+                        "ok": True,
+                        "simulated": True,
+                        "dry_run": True,
+                        "execution_mode": "simulated",
+                        "capability": intent.capability,
+                        "target": intent.target,
+                        "arguments": dict(intent.arguments),
+                    },
                     action_id=intent.action_id,
                     lease_epoch=self.lease_manager.epoch,
-                    world_revision=snap.revision,
+                    world_revision=rev,
+                    execution_mode="simulated",
                 )
 
-        # 4. Deadline freshness check
-        if intent.deadline_ns is not None and time.monotonic_ns() > intent.deadline_ns:
-            return GatewayDecision(
-                ok=False,
-                executed=False,
-                dry_run=bool(self.dry_run or intent.dry_run),
-                blocked_reason="DEADLINE_EXCEEDED",
-                detail={"ok": False, "reason": "DEADLINE_EXCEEDED"},
-                action_id=intent.action_id,
-                lease_epoch=epoch,
-                world_revision=snap.revision,
-            )
+            # 8. Execute side-effect callback and record outcome
+            try:
+                res = dict(executor())
+            except Exception as exc:  # noqa: BLE001
+                err_msg = f"{type(exc).__name__}: {exc}"
+                ws_err = self.world_state.update(
+                    control_owner=self.lease_manager.active_owner(),
+                    lease_epoch=self.lease_manager.epoch,
+                    last_action_ok=False,
+                )
+                self.world_state.record_event(
+                    "action_error",
+                    {"action_id": intent.action_id, "capability": intent.capability, "error": err_msg},
+                )
+                return GatewayDecision(
+                    ok=False,
+                    executed=True,
+                    dry_run=False,
+                    blocked_reason=f"EXECUTOR_ERROR:{type(exc).__name__}",
+                    detail={"ok": False, "error": err_msg},
+                    action_id=intent.action_id,
+                    lease_epoch=self.lease_manager.epoch,
+                    world_revision=ws_err.revision,
+                    execution_mode="executed",
+                )
 
-        # 5. Active window staleness check
-        if (
-            intent.expected_hwnd is not None
-            and intent.expected_hwnd != 0
-            and snap.active_hwnd != 0
-            and intent.expected_hwnd != snap.active_hwnd
-        ):
-            return GatewayDecision(
-                ok=False,
-                executed=False,
-                dry_run=bool(self.dry_run or intent.dry_run),
-                blocked_reason="STALE_WINDOW",
-                detail={
-                    "ok": False,
-                    "reason": "STALE_WINDOW",
-                    "expected_hwnd": intent.expected_hwnd,
-                    "active_hwnd": snap.active_hwnd,
-                },
-                action_id=intent.action_id,
-                lease_epoch=epoch,
-                world_revision=snap.revision,
+            ok = bool(res.get("ok", True))
+            raw_mode = res.get("execution_mode")
+            if eff_dry_run:
+                exec_mode: Literal["simulated", "executed", "verified", "blocked"] = "simulated"
+            elif raw_mode == "verified" and ok:
+                exec_mode = "verified"
+            elif raw_mode in ("executed", "blocked"):
+                exec_mode = raw_mode
+            else:
+                exec_mode = "executed"
+            executed_flag = bool(res.get("steps_executed", 0) > 0) if exec_mode == "blocked" else True
+            ws_after = self.world_state.update(
+                control_owner=self.lease_manager.active_owner(),
+                lease_epoch=self.lease_manager.epoch,
+                last_action_ok=ok,
             )
-
-        # 6. Revision staleness check
-        if (
-            intent.observed_revision is not None
-            and intent.max_revision_skew is not None
-            and (snap.revision - intent.observed_revision) > intent.max_revision_skew
-        ):
-            return GatewayDecision(
-                ok=False,
-                executed=False,
-                dry_run=bool(self.dry_run or intent.dry_run),
-                blocked_reason="STALE_WORLD_REVISION",
-                detail={
-                    "ok": False,
-                    "reason": "STALE_WORLD_REVISION",
-                    "observed_revision": intent.observed_revision,
-                    "current_revision": snap.revision,
-                    "max_revision_skew": intent.max_revision_skew,
-                },
-                action_id=intent.action_id,
-                lease_epoch=epoch,
-                world_revision=snap.revision,
-            )
-
-        # 7. Effective dry_run check (NEVER invoke executor)
-        eff_dry_run = self.dry_run or bool(intent.dry_run)
-        if eff_dry_run:
-            rev = self.world_state.record_event(
-                "action_dry_run",
+            self.world_state.record_event(
+                "action_executed",
                 {
                     "action_id": intent.action_id,
                     "source": intent.source,
                     "capability": intent.capability,
-                    "target": intent.target,
+                    "ok": ok,
                 },
             )
             return GatewayDecision(
-                ok=True,
-                executed=False,
-                dry_run=True,
-                blocked_reason="",
-                detail={
-                    "ok": True,
-                    "simulated": True,
-                    "dry_run": True,
-                    "capability": intent.capability,
-                    "target": intent.target,
-                    "arguments": dict(intent.arguments),
-                },
-                action_id=intent.action_id,
-                lease_epoch=self.lease_manager.epoch,
-                world_revision=rev,
-            )
-
-        # 8. Execute side-effect callback and record outcome
-        try:
-            res = dict(executor())
-        except Exception as exc:  # noqa: BLE001
-            err_msg = f"{type(exc).__name__}: {exc}"
-            ws_err = self.world_state.update(
-                control_owner=self.lease_manager.active_owner(),
-                lease_epoch=self.lease_manager.epoch,
-                last_action_ok=False,
-            )
-            self.world_state.record_event(
-                "action_error",
-                {"action_id": intent.action_id, "capability": intent.capability, "error": err_msg},
-            )
-            return GatewayDecision(
-                ok=False,
-                executed=True,
+                ok=ok,
+                executed=executed_flag,
                 dry_run=False,
-                blocked_reason=f"EXECUTOR_ERROR:{type(exc).__name__}",
-                detail={"ok": False, "error": err_msg},
+                blocked_reason="" if ok else str(res.get("reason", "ACTION_FAILED")),
+                detail=res,
                 action_id=intent.action_id,
                 lease_epoch=self.lease_manager.epoch,
-                world_revision=ws_err.revision,
+                world_revision=ws_after.revision,
+                execution_mode=exec_mode,
             )
-
-        ok = bool(res.get("ok", True))
-        ws_after = self.world_state.update(
-            control_owner=self.lease_manager.active_owner(),
-            lease_epoch=self.lease_manager.epoch,
-            last_action_ok=ok,
-        )
-        self.world_state.record_event(
-            "action_executed",
-            {
-                "action_id": intent.action_id,
-                "source": intent.source,
-                "capability": intent.capability,
-                "ok": ok,
-            },
-        )
-        return GatewayDecision(
-            ok=ok,
-            executed=True,
-            dry_run=False,
-            blocked_reason="" if ok else str(res.get("reason", "ACTION_FAILED")),
-            detail=res,
-            action_id=intent.action_id,
-            lease_epoch=self.lease_manager.epoch,
-            world_revision=ws_after.revision,
-        )
+        finally:
+            if prev_held_snapshot is not None:
+                self._thread_xleases.held = prev_held_snapshot
+            if ephemeral_leases and self.cross_process_lease is not None:
+                self.cross_process_lease.release_many(ephemeral_leases)
 
 
 __all__ = [

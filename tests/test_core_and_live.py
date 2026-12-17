@@ -200,6 +200,7 @@ def test_proxy_normalization_respects_opt_in_and_strips_sentinel(monkeypatch: py
     monkeypatch.setenv("HTTP_PROXY", "1")
     monkeypatch.setenv("ALL_PROXY", "socks5://bad:1080")
     monkeypatch.delenv("PATCHWORK_PROXY_URL", raising=False)
+    monkeypatch.delenv("NO_PROXY", raising=False)
 
     # Without explicit proxy, broken "1" sentinels are removed rather than hardcoded
     res_none = normalize_proxy_env()
@@ -207,6 +208,11 @@ def test_proxy_normalization_respects_opt_in_and_strips_sentinel(monkeypatch: py
     assert res_none["HTTP_PROXY"] == ""
     assert res_none["ALL_PROXY"] == ""
     assert res_none["NO_PROXY"] == "127.0.0.1,localhost"
+
+    # Pre-existing corporate NO_PROXY entries are preserved while loopback defaults are appended
+    monkeypatch.setenv("NO_PROXY", "10.0.0.0/8,corp.internal")
+    res_corp = normalize_proxy_env()
+    assert res_corp["NO_PROXY"] == "10.0.0.0/8,corp.internal,127.0.0.1,localhost"
 
     # With PATCHWORK_PROXY_URL set, proxies are populated cleanly
     monkeypatch.setenv("PATCHWORK_PROXY_URL", "http://127.0.0.1:19999")

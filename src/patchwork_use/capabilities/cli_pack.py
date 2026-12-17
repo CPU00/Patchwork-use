@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 import csv
+import io
+import os
 from pathlib import Path
+import re
 import shlex
 import subprocess
 import time
@@ -32,11 +35,71 @@ DEFAULT_ALLOWED_COMMANDS: frozenset[str] = frozenset(
 )
 
 
+DEFAULT_MAX_CSV_INSPECT_BYTES: int = 2_000_000
+
+_PYTHON_EXES: frozenset[str] = frozenset({"python", "python3", "py"})
+_JS_EXES: frozenset[str] = frozenset({"node", "nodejs", "deno", "bun"})
+_POWERSHELL_EXES: frozenset[str] = frozenset({"powershell", "pwsh"})
+_SHELL_EXES: frozenset[str] = frozenset({"sh", "bash", "zsh", "dash", "ksh", "ash", "cmd"})
+_SCRIPT_EXES: frozenset[str] = frozenset({"perl", "ruby", "php"})
+_POWERSHELL_INLINE_FLAGS: frozenset[str] = frozenset(
+    {
+        "-c",
+        "-co",
+        "-com",
+        "-comm",
+        "-comma",
+        "-comman",
+        "-command",
+        "-e",
+        "-ec",
+        "-en",
+        "-enc",
+        "-enco",
+        "-encod",
+        "-encode",
+        "-encoded",
+        "-encodedc",
+        "-encodedco",
+        "-encodedcom",
+        "-encodedcomm",
+        "-encodedcomma",
+        "-encodedcomman",
+        "-encodedcommand",
+    }
+)
+_WRITE_COMMANDS: frozenset[str] = frozenset(
+    {"rm", "rmdir", "rd", "del", "mv", "cp", "mkdir", "touch", "chmod", "chown", "tee", "dd"}
+)
+_WRITE_FLAG_NAMES: frozenset[str] = frozenset({"-o", "--output", "-w", "--write"})
+_PYTHON_SHORT_C_RE = re.compile(r"^-[bBEiIOqRsSuvVxX]*c.*")
+_WIN_SWITCH_RE = re.compile(r"^/[a-zA-Z]{1,2}$")
+_SENSITIVE_BARE_NAMES: frozenset[str] = frozenset({"id_rsa", "id_ed25519", "cookies", "credentials"})
+
+
 def _normalize_exe_name(raw_exe: str) -> str:
     name = Path(raw_exe).name.strip().lower()
     if name.endswith(".exe"):
         name = name[:-4]
     return name
+
+
+def _is_path_like_cli_token(token: str) -> bool:
+    s = token.strip()
+    if not s:
+        return False
+    low = s.lower()
+    if low.startswith(("http://", "https://", "ws://", "wss://")):
+        return False
+    if _WIN_SWITCH_RE.match(s):
+        return False
+    if "/" in s or "\\" in s or s.startswith("~") or s.startswith("."):
+        return True
+    if len(s) >= 2 and s[1] == ":" and s[0].isalpha():
+        return True
+    if "." in s:
+        return True
+    return low in _SENSITIVE_BARE_NAMES
 
 
 class CliCapabilityAdapter(SkillAdapter):
@@ -58,9 +121,11 @@ class CliCapabilityAdapter(SkillAdapter):
         allowed_commands: Iterable[str] | None = None,
         dry_run: bool = True,
         max_read_bytes: int = 65_536,
+        max_csv_bytes: int = DEFAULT_MAX_CSV_INSPECT_BYTES,
         timeout_s: float = 15.0,
         working_dir: str | Path | None = None,
         policy_engine: SecurityPolicyEngine | None = None,
+        allow_inline_code: bool = False,
     ) -> None:
         self.allowed_commands: frozenset[str] = (
             frozenset(_normalize_exe_name(c) for c in allowed_commands if c.strip())
@@ -69,11 +134,13 @@ class CliCapabilityAdapter(SkillAdapter):
         )
         self._dry_run: bool = bool(dry_run)
         self.max_read_bytes: int = max(1, int(max_read_bytes))
+        self.max_csv_bytes: int = max(1, int(max_csv_bytes))
         self.timeout_s: float = max(0.1, float(timeout_s))
         self.working_dir: Path | None = Path(working_dir) if working_dir is not None else None
         self.policy_engine: SecurityPolicyEngine = (
             policy_engine if policy_engine is not None else SecurityPolicyEngine()
         )
+        self.allow_inline_code: bool = bool(allow_inline_code)
 
         self._state: AdapterState = "IDLE"
         self._active_task: str = ""
@@ -143,13 +210,102 @@ class CliCapabilityAdapter(SkillAdapter):
     def _resolve_path(self, raw_path: Any) -> Path | None:
         if not isinstance(raw_path, (str, Path)):
             return None
-        text = str(raw_path).strip()
+        text = os.path.expandvars(str(raw_path).strip())
         if not text:
             return None
-        p = Path(text)
+        p = Path(text).expanduser()
         if not p.is_absolute() and self.working_dir is not None:
             p = self.working_dir / p
         return p
+
+    def _check_argv_restrictions(self, exe: str, argv: list[str]) -> str | None:
+        args = argv[1:]
+        if exe in {"rg", "ripgrep"}:
+            for tok in args:
+                low = tok.strip().lower()
+                if low == "--pre" or low.startswith("--pre="):
+                    return "DANGEROUS_FLAG_BLOCKED:rg:--pre"
+        elif exe == "find":
+            for tok in args:
+                low = tok.strip().lower()
+                if low in {"-exec", "-execdir", "-delete", "-ok", "-okdir"} or low.startswith(
+                    ("-exec=", "-execdir=", "-ok=", "-okdir=")
+                ):
+                    return f"DANGEROUS_FLAG_BLOCKED:find:{low}"
+
+        if not self.allow_inline_code:
+            if exe in _PYTHON_EXES:
+                for tok in args:
+                    t = tok.strip()
+                    low = t.lower()
+                    if (
+                        low in {"-c", "--command"}
+                        or low.startswith(("-c=", "--command="))
+                        or _PYTHON_SHORT_C_RE.match(t)
+                    ):
+                        return f"INLINE_CODE_BLOCKED:{exe}:{t}"
+            elif exe in _JS_EXES:
+                for idx, tok in enumerate(args):
+                    low = tok.strip().lower()
+                    if low in {"-e", "--eval", "-p", "--print"} or low.startswith(
+                        ("-e=", "--eval=", "-p=", "--print=")
+                    ):
+                        return f"INLINE_CODE_BLOCKED:{exe}:{low}"
+                    if idx == 0 and exe in {"deno", "bun"} and low == "eval":
+                        return f"INLINE_CODE_BLOCKED:{exe}:eval"
+            elif exe in _POWERSHELL_EXES:
+                for tok in args:
+                    flag = tok.strip().lower().split("=", 1)[0]
+                    if flag in _POWERSHELL_INLINE_FLAGS:
+                        return f"INLINE_CODE_BLOCKED:{exe}:{flag}"
+            elif exe in _SHELL_EXES:
+                for tok in args:
+                    low = tok.strip().lower()
+                    if low in {"-c", "/c", "/k"} or low.startswith(("-c=", "/c:", "/k:")):
+                        return f"INLINE_CODE_BLOCKED:{exe}:{low}"
+            elif exe in _SCRIPT_EXES:
+                for tok in args:
+                    low = tok.strip().lower()
+                    if low in {"-e", "-r"} or low.startswith(("-e=", "-r=")):
+                        return f"INLINE_CODE_BLOCKED:{exe}:{low}"
+        return None
+
+    def _extract_argv_path_candidates(
+        self,
+        exe: str,
+        argv: list[str],
+        *,
+        force_write: bool = False,
+    ) -> list[tuple[str, bool]]:
+        cmd_is_write = bool(force_write or exe in _WRITE_COMMANDS)
+        out: list[tuple[str, bool]] = []
+        expect_write_target = False
+        for tok in argv[1:]:
+            s = tok.strip()
+            if not s:
+                continue
+            if s.startswith("-") and "=" in s:
+                flag_name, val = s.split("=", 1)
+                is_write = cmd_is_write or (flag_name.lower() in _WRITE_FLAG_NAMES)
+                if _is_path_like_cli_token(val):
+                    out.append((val, is_write))
+                expect_write_target = False
+                continue
+            if s.startswith("-"):
+                if "/" in s or "\\" in s or "~" in s:
+                    for idx, ch in enumerate(s):
+                        if ch in {"/", "\\", "~"}:
+                            cand = s[idx:]
+                            if _is_path_like_cli_token(cand):
+                                out.append((cand, cmd_is_write or expect_write_target))
+                            break
+                expect_write_target = s.lower() in _WRITE_FLAG_NAMES
+                continue
+            is_write = cmd_is_write or expect_write_target
+            expect_write_target = False
+            if _is_path_like_cli_token(s):
+                out.append((s, is_write))
+        return out
 
     def _run_terminal(self, options: dict[str, Any]) -> dict[str, Any]:
         eff_dry_run = bool(self._dry_run or options.get("dry_run", False))
@@ -202,6 +358,55 @@ class CliCapabilityAdapter(SkillAdapter):
                 "command": argv,
                 "dry_run": eff_dry_run,
             }
+
+        flag_err = self._check_argv_restrictions(exe, argv)
+        if flag_err is not None:
+            self._log(f"terminal.run blocked: {flag_err}")
+            self._emit_event(
+                "command_blocked",
+                task_name="terminal.run",
+                node_name=exe,
+                detail={"executable": exe, "command": argv, "reason": flag_err},
+            )
+            return {
+                "ok": False,
+                "capability": "terminal.run",
+                "reason": flag_err,
+                "executable": exe,
+                "command": argv,
+                "dry_run": eff_dry_run,
+            }
+
+        for tok_path, tok_is_write in self._extract_argv_path_candidates(
+            exe,
+            argv,
+            force_write=bool(options.get("is_write", False)),
+        ):
+            resolved_tok = self._resolve_path(tok_path)
+            path_target: str | Path = resolved_tok if resolved_tok is not None else tok_path
+            tok_dec = self.policy_engine.evaluate_path(path_target, is_write=tok_is_write)
+            if not tok_dec.allowed:
+                self._log(f"terminal.run arg path blocked: {tok_dec.reason}")
+                self._emit_event(
+                    "path_blocked",
+                    task_name="terminal.run",
+                    node_name=exe,
+                    detail={
+                        "executable": exe,
+                        "command": argv,
+                        "path": str(path_target),
+                        "policy": tok_dec.to_dict(),
+                    },
+                )
+                return {
+                    "ok": False,
+                    "capability": "terminal.run",
+                    "reason": tok_dec.reason,
+                    "policy": tok_dec.to_dict(),
+                    "executable": exe,
+                    "command": argv,
+                    "dry_run": eff_dry_run,
+                }
 
         cwd_val = options.get("cwd")
         if cwd_val is not None:
@@ -418,20 +623,30 @@ class CliCapabilityAdapter(SkillAdapter):
         delimiter = str(options.get("delimiter", ",")) or ","
         sample_limit = max(0, int(options.get("sample_rows", 5)))
         encoding = str(options.get("encoding", "utf-8-sig"))
+        req_max = options.get("max_bytes", self.max_csv_bytes)
+        limit = max(1, min(int(req_max), self.max_csv_bytes))
+
+        with p.open("rb") as fh:
+            raw = fh.read(limit + 1)
+
+        truncated = len(raw) > limit
+        chunk = raw[:limit]
+        text = chunk.decode(encoding, errors="replace")
+        if truncated and "\n" in text:
+            text = text.rsplit("\n", 1)[0]
 
         headers: list[str] = []
         row_count = 0
         samples: list[list[str]] = []
 
-        with p.open("r", encoding=encoding, newline="") as fh:
-            reader = csv.reader(fh, delimiter=delimiter[0])
-            for idx, row in enumerate(reader):
-                if idx == 0:
-                    headers = list(row)
-                    continue
-                row_count += 1
-                if len(samples) < sample_limit:
-                    samples.append(list(row))
+        reader = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter[0])
+        for idx, row in enumerate(reader):
+            if idx == 0:
+                headers = list(row)
+                continue
+            row_count += 1
+            if len(samples) < sample_limit:
+                samples.append(list(row))
 
         return {
             "ok": True,
@@ -441,6 +656,9 @@ class CliCapabilityAdapter(SkillAdapter):
             "column_count": len(headers),
             "row_count": row_count,
             "sample_rows": samples,
+            "bytes_read": len(chunk),
+            "max_bytes": limit,
+            "truncated": truncated,
         }
 
     def run_skill(self, skill_name: str, options: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -500,4 +718,5 @@ class CliCapabilityAdapter(SkillAdapter):
 __all__ = [
     "CliCapabilityAdapter",
     "DEFAULT_ALLOWED_COMMANDS",
+    "DEFAULT_MAX_CSV_INSPECT_BYTES",
 ]

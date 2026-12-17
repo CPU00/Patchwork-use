@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from collections.abc import Sequence
 import json
 from pathlib import Path
 import sys
@@ -31,9 +32,12 @@ from .agents.mcp_server import (
     default_skills_catalog_dir,
 )
 from .core.arbitrator import PatchworkArbitrator
-from .core.config import KeyTier, PatchworkConfig, StageMode
+from .core.config import KeyTier, PatchworkConfig, StageMode, default_work_home
 from .core.cost_guard import CostGuard
-from .core.gateway import ActionGateway, ActionIntent
+from .core.gateway import ActionGateway
+from .core.input_guard import KillSwitchPoller
+from .core.intent_factory import build_authorized_intent
+from .core.policy import PolicyRuleConfig, SecurityPolicyEngine
 from .core.stage_vdd import VddStageManager
 from .live.frame_pipeline import ReplayFrameSource, SyntheticFrameSource, prepare_jpeg_frame
 from .live.gemini_driver import GeminiLiveDriver
@@ -85,6 +89,55 @@ def _resolve_incident_dir(args: argparse.Namespace) -> Path:
     if raw:
         return Path(raw)
     return _default_runtime_dir() / "incidents"
+
+
+def _resolve_write_roots(args: argparse.Namespace) -> list[Path]:
+    raw_entries: list[str] = []
+    for attr in ("write_root", "write_root_sub"):
+        vals = getattr(args, attr, None)
+        if isinstance(vals, (list, tuple)):
+            raw_entries.extend(str(v) for v in vals)
+    return [Path(item.strip()) for item in raw_entries if item and item.strip()]
+
+
+def _create_cli_gateway(
+    db_path: Path,
+    dry_run: bool = True,
+    write_roots: Sequence[Path | str] | None = None,
+) -> tuple[ActionGateway, CrossProcessLeaseStore | None]:
+    """Build unified ActionGateway, PolicyRuleConfig write jail, and CrossProcessLeaseStore."""
+    xlease_store: CrossProcessLeaseStore | None = None
+    if str(db_path) != ":memory:":
+        xlease_store = CrossProcessLeaseStore(db_path.parent / "leases.db")
+        default_root = db_path.parent / "artifacts"
+    else:
+        default_root = default_work_home() / "artifacts"
+
+    resolved_roots = [Path(str(r).strip()) for r in (write_roots or ()) if str(r).strip()]
+    if not resolved_roots:
+        resolved_roots = [default_root]
+
+    policy_engine = SecurityPolicyEngine(PolicyRuleConfig(allowed_write_roots=resolved_roots))
+    gateway = ActionGateway(
+        dry_run=dry_run,
+        policy_engine=policy_engine,
+        cross_process_lease=xlease_store,
+    )
+    return gateway, xlease_store
+
+
+def _start_kill_switch_poller(
+    gateway: ActionGateway,
+    xlease_store: CrossProcessLeaseStore | None,
+) -> KillSwitchPoller:
+    def _on_trigger(reason: str) -> None:
+        gateway.lease_manager.force_human_takeover(reason)
+        if xlease_store is not None:
+            xlease_store.force_human_takeover(reason, resource_key="desktop_input")
+
+    poller = KillSwitchPoller(on_trigger=_on_trigger)
+    poller.start()
+    return poller
 
 
 def _load_cli_skills(
@@ -340,11 +393,16 @@ def cmd_mcp(args: argparse.Namespace) -> int:
     dry_run = not bool(args.allow_live_input)
     db_path = Path(args.db) if args.db else _default_runtime_dir() / "tasks.db"
     inc_root = Path(args.incident_dir) if args.incident_dir else _default_runtime_dir() / "incidents"
-    xlease_store: CrossProcessLeaseStore | None = None
-    if str(db_path) != ":memory:":
-        xlease_store = CrossProcessLeaseStore(db_path.parent / "leases.db")
+    write_roots = _resolve_write_roots(args)
+    gateway, xlease_store = _create_cli_gateway(
+        db_path=db_path,
+        dry_run=dry_run,
+        write_roots=write_roots,
+    )
+    poller: KillSwitchPoller | None = None
     try:
-        gateway = ActionGateway(dry_run=dry_run, cross_process_lease=xlease_store)
+        if not dry_run:
+            poller = _start_kill_switch_poller(gateway, xlease_store)
         with TaskEngine(db_path) as engine:
             with PatchworkMcpServer(
                 gateway=gateway,
@@ -355,6 +413,8 @@ def cmd_mcp(args: argparse.Namespace) -> int:
             ) as server:
                 server.serve_stdio()
     finally:
+        if poller is not None:
+            poller.stop()
         if xlease_store is not None:
             xlease_store.close()
     return 0
@@ -367,139 +427,154 @@ def cmd_task(args: argparse.Namespace) -> int:
         getattr(args, "allow_live_input_sub", False)
     )
     dry_run = not allow_live
+    write_roots = _resolve_write_roots(args)
 
-    with TaskEngine(db_path) as engine:
-        if action in ("submit", "resume"):
-            gateway = ActionGateway(dry_run=dry_run)
-            adapter = Win32DesktopAdapter(dry_run=dry_run)
-            catalog_dir = default_skills_catalog_dir()
-            skill_provider: Any = None
-            if catalog_dir.is_dir():
-                skill_provider = _DefaultCatalogSkillProvider(
-                    catalog_dir=catalog_dir,
-                    registry_dir=db_path.parent / "skills_registry",
-                    adapter=adapter,
-                    gateway=gateway,
+    xlease_store: CrossProcessLeaseStore | None = None
+    poller: KillSwitchPoller | None = None
+    try:
+        with TaskEngine(db_path) as engine:
+            if action in ("submit", "resume"):
+                gateway, xlease_store = _create_cli_gateway(
+                    db_path=db_path,
+                    dry_run=dry_run,
+                    write_roots=write_roots,
                 )
-            bind_default_task_handlers(
-                engine,
-                gateway,
-                adapter=adapter,
-                skill_provider=skill_provider,
-                dry_run=dry_run,
-                overwrite=False,
-            )
-
-        if action == "submit":
-            task_id = str(args.task_id or f"task_{uuid.uuid4().hex[:10]}")
-            goal = str(args.goal).strip()
-            mission_id = str(args.mission_id or "default")
-            steps: list[StepSpec] = []
-            if args.steps_json:
-                try:
-                    raw_steps = json.loads(args.steps_json)
-                except json.JSONDecodeError as exc:
-                    print(json.dumps({"ok": False, "error": f"INVALID_STEPS_JSON:{exc.msg}"}, indent=2))
-                    return 1
-                if not isinstance(raw_steps, list):
-                    print(json.dumps({"ok": False, "error": "STEPS_JSON_MUST_BE_LIST"}, indent=2))
-                    return 1
-                for idx, item in enumerate(raw_steps):
-                    if not isinstance(item, dict) or not item.get("action"):
-                        print(json.dumps({"ok": False, "error": f"INVALID_STEP_AT_{idx}"}, indent=2))
-                        return 1
-                    se = str(item.get("side_effect", "read_only"))
-                    if se not in _VALID_SIDE_EFFECTS:
-                        print(json.dumps({"ok": False, "error": f"INVALID_SIDE_EFFECT:{se}"}, indent=2))
-                        return 1
-                    steps.append(
-                        StepSpec(
-                            step_id=str(item.get("step_id") or f"step_{idx + 1}"),
-                            action=str(item["action"]),
-                            params=dict(item["params"]) if isinstance(item.get("params"), dict) else {},
-                            operation_id=str(item.get("operation_id", "")),
-                            side_effect=cast(SideEffectKind, se),
-                            max_attempts=int(item.get("max_attempts", 2)),
-                            reconcile_before_retry=bool(item.get("reconcile_before_retry", True)),
-                        )
+                if not dry_run:
+                    poller = _start_kill_switch_poller(gateway, xlease_store)
+                adapter = Win32DesktopAdapter(dry_run=dry_run)
+                catalog_dir = default_skills_catalog_dir()
+                skill_provider: Any = None
+                if catalog_dir.is_dir():
+                    skill_provider = _DefaultCatalogSkillProvider(
+                        catalog_dir=catalog_dir,
+                        registry_dir=db_path.parent / "skills_registry",
+                        adapter=adapter,
+                        gateway=gateway,
                     )
-            metadata: dict[str, Any] = {}
-            if args.metadata_json:
+                bind_default_task_handlers(
+                    engine,
+                    gateway,
+                    adapter=adapter,
+                    skill_provider=skill_provider,
+                    dry_run=dry_run,
+                    overwrite=False,
+                )
+
+            if action == "submit":
+                task_id = str(args.task_id or f"task_{uuid.uuid4().hex[:10]}")
+                goal = str(args.goal).strip()
+                mission_id = str(args.mission_id or "default")
+                steps: list[StepSpec] = []
+                if args.steps_json:
+                    try:
+                        raw_steps = json.loads(args.steps_json)
+                    except json.JSONDecodeError as exc:
+                        print(json.dumps({"ok": False, "error": f"INVALID_STEPS_JSON:{exc.msg}"}, indent=2))
+                        return 1
+                    if not isinstance(raw_steps, list):
+                        print(json.dumps({"ok": False, "error": "STEPS_JSON_MUST_BE_LIST"}, indent=2))
+                        return 1
+                    for idx, item in enumerate(raw_steps):
+                        if not isinstance(item, dict) or not item.get("action"):
+                            print(json.dumps({"ok": False, "error": f"INVALID_STEP_AT_{idx}"}, indent=2))
+                            return 1
+                        se = str(item.get("side_effect", "read_only"))
+                        if se not in _VALID_SIDE_EFFECTS:
+                            print(json.dumps({"ok": False, "error": f"INVALID_SIDE_EFFECT:{se}"}, indent=2))
+                            return 1
+                        steps.append(
+                            StepSpec(
+                                step_id=str(item.get("step_id") or f"step_{idx + 1}"),
+                                action=str(item["action"]),
+                                params=dict(item["params"]) if isinstance(item.get("params"), dict) else {},
+                                operation_id=str(item.get("operation_id", "")),
+                                side_effect=cast(SideEffectKind, se),
+                                max_attempts=int(item.get("max_attempts", 2)),
+                                reconcile_before_retry=bool(item.get("reconcile_before_retry", True)),
+                            )
+                        )
+                metadata: dict[str, Any] = {}
+                if args.metadata_json:
+                    try:
+                        raw_meta = json.loads(args.metadata_json)
+                        if isinstance(raw_meta, dict):
+                            metadata = raw_meta
+                    except json.JSONDecodeError as exc:
+                        print(json.dumps({"ok": False, "error": f"INVALID_METADATA_JSON:{exc.msg}"}, indent=2))
+                        return 1
+
+                snap = engine.submit(
+                    TaskSpec(
+                        task_id=task_id,
+                        goal=goal,
+                        steps=steps,
+                        mission_id=mission_id,
+                        metadata=metadata,
+                    )
+                )
+                if bool(getattr(args, "run_now", False)):
+                    snap = engine.resume(task_id)
+                print(json.dumps({"ok": True, "db": str(db_path), "task": snap.to_dict()}, indent=2, ensure_ascii=False))
+                return 0
+
+            if action == "status":
                 try:
-                    raw_meta = json.loads(args.metadata_json)
-                    if isinstance(raw_meta, dict):
-                        metadata = raw_meta
-                except json.JSONDecodeError as exc:
-                    print(json.dumps({"ok": False, "error": f"INVALID_METADATA_JSON:{exc.msg}"}, indent=2))
+                    snap = engine.status(str(args.task_id))
+                except KeyError:
+                    print(json.dumps({"ok": False, "error": f"TASK_NOT_FOUND:{args.task_id}"}, indent=2))
                     return 1
+                print(json.dumps({"ok": True, "db": str(db_path), "task": snap.to_dict()}, indent=2, ensure_ascii=False))
+                return 0
 
-            snap = engine.submit(
-                TaskSpec(
-                    task_id=task_id,
-                    goal=goal,
-                    steps=steps,
-                    mission_id=mission_id,
-                    metadata=metadata,
-                )
-            )
-            if bool(getattr(args, "run_now", False)):
-                snap = engine.resume(task_id)
-            print(json.dumps({"ok": True, "db": str(db_path), "task": snap.to_dict()}, indent=2, ensure_ascii=False))
-            return 0
-
-        if action == "status":
-            try:
-                snap = engine.status(str(args.task_id))
-            except KeyError:
-                print(json.dumps({"ok": False, "error": f"TASK_NOT_FOUND:{args.task_id}"}, indent=2))
-                return 1
-            print(json.dumps({"ok": True, "db": str(db_path), "task": snap.to_dict()}, indent=2, ensure_ascii=False))
-            return 0
-
-        if action == "resume":
-            try:
-                snap = engine.resume(str(args.task_id), max_ticks=max(1, int(args.max_ticks)))
-            except KeyError:
-                print(json.dumps({"ok": False, "error": f"TASK_NOT_FOUND:{args.task_id}"}, indent=2))
-                return 1
-            print(json.dumps({"ok": True, "db": str(db_path), "task": snap.to_dict()}, indent=2, ensure_ascii=False))
-            return 0
-
-        if action == "cancel":
-            try:
-                snap = engine.cancel(str(args.task_id), reason=str(args.reason or "CANCELLED_VIA_CLI"))
-            except KeyError:
-                print(json.dumps({"ok": False, "error": f"TASK_NOT_FOUND:{args.task_id}"}, indent=2))
-                return 1
-            print(json.dumps({"ok": True, "db": str(db_path), "task": snap.to_dict()}, indent=2, ensure_ascii=False))
-            return 0
-
-        if action == "list":
-            status_filter: TaskStatus | None = None
-            if args.status:
-                st = str(args.status).upper()
-                if st not in _VALID_TASK_STATUSES:
-                    print(json.dumps({"ok": False, "error": f"INVALID_STATUS:{st}"}, indent=2))
+            if action == "resume":
+                try:
+                    snap = engine.resume(str(args.task_id), max_ticks=max(1, int(args.max_ticks)))
+                except KeyError:
+                    print(json.dumps({"ok": False, "error": f"TASK_NOT_FOUND:{args.task_id}"}, indent=2))
                     return 1
-                status_filter = cast(TaskStatus, st)
-            mission_filter = str(args.mission_id) if args.mission_id else None
-            snaps = engine.list_tasks(status=status_filter, mission_id=mission_filter)
-            print(
-                json.dumps(
-                    {
-                        "ok": True,
-                        "db": str(db_path),
-                        "count": len(snaps),
-                        "tasks": [s.to_dict() for s in snaps],
-                    },
-                    indent=2,
-                    ensure_ascii=False,
-                )
-            )
-            return 0
+                print(json.dumps({"ok": True, "db": str(db_path), "task": snap.to_dict()}, indent=2, ensure_ascii=False))
+                return 0
 
-    print(json.dumps({"ok": False, "error": f"UNKNOWN_TASK_ACTION:{action}"}, indent=2))
-    return 1
+            if action == "cancel":
+                try:
+                    snap = engine.cancel(str(args.task_id), reason=str(args.reason or "CANCELLED_VIA_CLI"))
+                except KeyError:
+                    print(json.dumps({"ok": False, "error": f"TASK_NOT_FOUND:{args.task_id}"}, indent=2))
+                    return 1
+                print(json.dumps({"ok": True, "db": str(db_path), "task": snap.to_dict()}, indent=2, ensure_ascii=False))
+                return 0
+
+            if action == "list":
+                status_filter: TaskStatus | None = None
+                if args.status:
+                    st = str(args.status).upper()
+                    if st not in _VALID_TASK_STATUSES:
+                        print(json.dumps({"ok": False, "error": f"INVALID_STATUS:{st}"}, indent=2))
+                        return 1
+                    status_filter = cast(TaskStatus, st)
+                mission_filter = str(args.mission_id) if args.mission_id else None
+                snaps = engine.list_tasks(status=status_filter, mission_id=mission_filter)
+                print(
+                    json.dumps(
+                        {
+                            "ok": True,
+                            "db": str(db_path),
+                            "count": len(snaps),
+                            "tasks": [s.to_dict() for s in snaps],
+                        },
+                        indent=2,
+                        ensure_ascii=False,
+                    )
+                )
+                return 0
+
+        print(json.dumps({"ok": False, "error": f"UNKNOWN_TASK_ACTION:{action}"}, indent=2))
+        return 1
+    finally:
+        if poller is not None:
+            poller.stop()
+        if xlease_store is not None:
+            xlease_store.close()
 
 
 def cmd_skill(args: argparse.Namespace) -> int:
@@ -565,7 +640,7 @@ def cmd_skill(args: argparse.Namespace) -> int:
         dry_run = not bool(args.allow_live_input)
         gateway = ActionGateway(dry_run=dry_run)
         adapter = Win32DesktopAdapter(dry_run=dry_run)
-        intent = ActionIntent(
+        intent = build_authorized_intent(
             action_id=f"cli_skill_{uuid.uuid4().hex[:8]}",
             source="cli",
             capability="skill.run",
@@ -705,6 +780,12 @@ def main(argv: list[str] | None = None) -> int:
     p_mcp.add_argument("--allow-live-input", action="store_true", help="Allow live input actions (default dry-run)")
     p_mcp.add_argument("--db", default="", help="Path to SQLite WAL TaskEngine DB")
     p_mcp.add_argument("--incident-dir", default="", help="Root directory for incident_bundle.v2.json files")
+    p_mcp.add_argument(
+        "--write-root",
+        action="append",
+        default=[],
+        help="Allowed write root directory (repeatable; defaults to <db_dir>/artifacts)",
+    )
     p_mcp.set_defaults(func=cmd_mcp)
 
     # --- v0.2.0 Task subcommands ---
@@ -714,6 +795,12 @@ def main(argv: list[str] | None = None) -> int:
         "--allow-live-input",
         action="store_true",
         help="Allow live side-effect execution (default dry-run)",
+    )
+    p_task.add_argument(
+        "--write-root",
+        action="append",
+        default=[],
+        help="Allowed write root directory (repeatable; defaults to <db_dir>/artifacts)",
     )
     task_sub = p_task.add_subparsers(dest="task_cmd", required=True)
 
@@ -731,6 +818,13 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Allow live side-effect execution (default dry-run)",
     )
+    p_task_submit.add_argument(
+        "--write-root",
+        dest="write_root_sub",
+        action="append",
+        default=[],
+        help="Allowed write root directory (repeatable; defaults to <db_dir>/artifacts)",
+    )
     p_task_submit.set_defaults(func=cmd_task)
 
     p_task_status = task_sub.add_parser("status", help="Query a single task status")
@@ -747,6 +841,13 @@ def main(argv: list[str] | None = None) -> int:
         dest="allow_live_input_sub",
         action="store_true",
         help="Allow live side-effect execution (default dry-run)",
+    )
+    p_task_resume.add_argument(
+        "--write-root",
+        dest="write_root_sub",
+        action="append",
+        default=[],
+        help="Allowed write root directory (repeatable; defaults to <db_dir>/artifacts)",
     )
     p_task_resume.set_defaults(func=cmd_task)
 

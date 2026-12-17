@@ -12,7 +12,16 @@ from .decision_engine import (
     normalize_proxy_env,
     record_v2_api_usage,
 )
-from .embedding_memory import GeminiEmbedding2Memory, SimilarMatch, cosine_similarity
+from .embedding_memory import (
+    GeminiEmbedding2Memory,
+    SimilarMatch,
+    TransitionMatch,
+    centered_cosine_similarity,
+    compute_state_delta,
+    cosine_similarity,
+    normalize_vector,
+    subtract_vectors,
+)
 from .frame_pipeline import (
     AdapterFrameSource,
     CapturedFrame,
@@ -74,11 +83,14 @@ __all__ = [
     "SyntheticFrameSource",
     "TimeSlicePacket",
     "ToolDispatcher",
+    "TransitionMatch",
     "VideoAuditReport",
     "build_system_prompt",
     "build_tool_declarations",
     "build_v2_tool_declarations",
     "capture_hwnd_image",
+    "centered_cosine_similarity",
+    "compute_state_delta",
     "cosine_similarity",
     "crop_roi_hd",
     "default_usage_path",
@@ -86,9 +98,11 @@ __all__ = [
     "find_ffmpeg_binary",
     "mad_frame_diff",
     "normalize_proxy_env",
+    "normalize_vector",
     "overlay_norm_grid",
     "prepare_jpeg_frame",
     "record_v2_api_usage",
     "serialize_proactive_event",
     "should_send_frame",
+    "subtract_vectors",
 ]

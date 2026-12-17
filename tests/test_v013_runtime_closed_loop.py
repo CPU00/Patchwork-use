@@ -48,7 +48,7 @@ def _call_tool(server: PatchworkMcpServer, req_id: int, name: str, arguments: di
 
 
 def test_version_and_exports() -> None:
-    assert __version__ == "0.1.3"
+    assert tuple(int(part) for part in __version__.split(".")[:3]) >= (0, 1, 3)
     assert CrossProcessLease is not None
     assert CrossProcessLeaseStore is not None
     assert PatchworkRuntime is not None
@@ -56,19 +56,62 @@ def test_version_and_exports() -> None:
 
 
 def test_mcp_out_of_the_box_task_submit_run_now(tmp_path: Path) -> None:
-    """MCP server runs standard multi-step tasks out of the box with zero manual handler registration."""
+    """MCP server enforces dry-run isolation and executes/reconciles live writes within allowed_write_roots."""
+    dry_artifact = tmp_path / "mcp_dry_out.json"
     artifact = tmp_path / "mcp_out.json"
     content = json.dumps({"ok": True, "source": "mcp_oob"})
 
+    # (a) Under dry_run=True, write_artifact with allow_in_dry_run=True MUST NOT write to disk
+    with TaskEngine(tmp_path / "mcp_dry_oob.db") as dry_engine:
+        with PatchworkMcpServer(
+            task_engine=dry_engine,
+            incident_root=tmp_path / "incidents_dry",
+            dry_run=True,
+        ) as dry_server:
+            dry_res = _call_tool(
+                dry_server,
+                1,
+                "task_submit",
+                {
+                    "task_id": "oob_dry_task_1",
+                    "goal": "Dry-run write_artifact remains simulated",
+                    "steps": [
+                        {"step_id": "s1", "action": "computer_observe"},
+                        {
+                            "step_id": "s2",
+                            "action": "write_artifact",
+                            "side_effect": "local_write",
+                            "params": {
+                                "path": str(dry_artifact),
+                                "content": content,
+                                "allow_in_dry_run": True,
+                            },
+                        },
+                        {"step_id": "s3", "action": "noop", "params": {"tag": "done"}},
+                    ],
+                    "run_now": True,
+                },
+            )
+            assert dry_res["isError"] is False
+            dry_task = dry_res["structuredContent"]["task"]
+            assert dry_task["status"] == "SUCCEEDED"
+            assert dry_task["steps"][1]["result"]["written"] is False
+            assert dry_task["steps"][1]["result"]["dry_run"] is True
+            assert not dry_artifact.exists()
+
+    # (b) In live mode with allowed_write_roots=[tmp_path], write_artifact writes, reconciles, and verifies
+    policy = SecurityPolicyEngine(PolicyRuleConfig(allowed_write_roots=[tmp_path]))
+    live_gateway = ActionGateway(dry_run=False, policy_engine=policy)
     with TaskEngine(tmp_path / "mcp_oob.db") as engine:
         with PatchworkMcpServer(
+            gateway=live_gateway,
             task_engine=engine,
             incident_root=tmp_path / "incidents",
-            dry_run=True,
+            dry_run=False,
         ) as server:
             res = _call_tool(
                 server,
-                1,
+                2,
                 "task_submit",
                 {
                     "task_id": "oob_task_1",
@@ -82,7 +125,6 @@ def test_mcp_out_of_the_box_task_submit_run_now(tmp_path: Path) -> None:
                             "params": {
                                 "path": str(artifact),
                                 "content": content,
-                                "allow_in_dry_run": True,
                             },
                         },
                         {
@@ -108,7 +150,15 @@ def test_mcp_out_of_the_box_task_submit_run_now(tmp_path: Path) -> None:
             task = res["structuredContent"]["task"]
             assert task["status"] == "SUCCEEDED"
             assert all(s["status"] == "SUCCEEDED" for s in task["steps"])
+            assert task["steps"][1]["result"]["written"] is True
             assert artifact.is_file()
+
+            engine.simulate_mid_step_crash("oob_task_1", "s2", crash_status="RUNNING")
+            reconciled = _call_tool(server, 3, "task_resume", {"task_id": "oob_task_1"})
+            assert reconciled["isError"] is False
+            rec_task = reconciled["structuredContent"]["task"]
+            assert rec_task["status"] == "SUCCEEDED"
+            assert rec_task["steps"][1]["reconcile_outcome"] == "ALREADY_DONE"
 
 
 def test_default_handlers_do_not_clobber_custom_handlers(tmp_path: Path) -> None:
@@ -132,10 +182,49 @@ def test_cli_task_submit_run_now_and_resume(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     db_file = tmp_path / "cli_closed_loop.db"
+    dry_artifact = tmp_path / "artifacts" / "cli_dry_artifact.json"
     artifact = tmp_path / "cli_artifact.json"
     payload = json.dumps({"cli": True})
 
-    # 1. submit --run-now
+    # 1a. Default dry-run submit --run-now ignores allow_in_dry_run and writes nothing to disk
+    rc_dry = cli_main(
+        [
+            "task",
+            "submit",
+            "--db",
+            str(db_file),
+            "--task-id",
+            "cli_dry_1",
+            "--goal",
+            "Dry-run via CLI writes nothing",
+            "--steps-json",
+            json.dumps(
+                [
+                    {"step_id": "s1", "action": "computer_observe"},
+                    {
+                        "step_id": "s2",
+                        "action": "write_artifact",
+                        "side_effect": "local_write",
+                        "params": {
+                            "path": str(dry_artifact),
+                            "content": payload,
+                            "allow_in_dry_run": True,
+                        },
+                    },
+                ]
+            ),
+            "--run-now",
+        ]
+    )
+    assert rc_dry == 0
+    out_dry = json.loads(capsys.readouterr().out)
+    assert out_dry["ok"] is True
+    assert out_dry["task"]["status"] == "SUCCEEDED"
+    assert out_dry["task"]["steps"][1]["result"]["written"] is False
+    assert out_dry["task"]["steps"][1]["result"]["dry_run"] is True
+    assert not dry_artifact.exists()
+
+    # 1b. Live submit --allow-live-input --write-root tmp_path --run-now writes, verifies, and reconciles
     rc_sub = cli_main(
         [
             "task",
@@ -146,6 +235,9 @@ def test_cli_task_submit_run_now_and_resume(
             "cli_run_now_1",
             "--goal",
             "Run immediately via CLI",
+            "--allow-live-input",
+            "--write-root",
+            str(tmp_path),
             "--steps-json",
             json.dumps(
                 [
@@ -157,7 +249,6 @@ def test_cli_task_submit_run_now_and_resume(
                         "params": {
                             "path": str(artifact),
                             "content": payload,
-                            "allow_in_dry_run": True,
                         },
                     },
                     {
@@ -179,7 +270,29 @@ def test_cli_task_submit_run_now_and_resume(
     out_sub = json.loads(capsys.readouterr().out)
     assert out_sub["ok"] is True
     assert out_sub["task"]["status"] == "SUCCEEDED"
+    assert out_sub["task"]["steps"][1]["result"]["written"] is True
     assert artifact.is_file()
+
+    with TaskEngine(db_file) as eng:
+        eng.simulate_mid_step_crash("cli_run_now_1", "s2", crash_status="RUNNING")
+    rc_rec = cli_main(
+        [
+            "task",
+            "resume",
+            "--db",
+            str(db_file),
+            "--task-id",
+            "cli_run_now_1",
+            "--allow-live-input",
+            "--write-root",
+            str(tmp_path),
+        ]
+    )
+    assert rc_rec == 0
+    out_rec = json.loads(capsys.readouterr().out)
+    assert out_rec["ok"] is True
+    assert out_rec["task"]["status"] == "SUCCEEDED"
+    assert out_rec["task"]["steps"][1]["reconcile_outcome"] == "ALREADY_DONE"
 
     # 2. submit (PENDING) then resume via CLI
     rc_sub2 = cli_main(

@@ -1,0 +1,1777 @@
+{
+  "benchmark": "Mini-RPG Client-Server Arena Ablation Pilot",
+  "target_release": "v0.1.4",
+  "viewport_px": [
+    480,
+    320
+  ],
+  "episode_count": 8,
+  "wall_time_ms": 3617.29,
+  "groups": {
+    "A": {
+      "group_id": "A",
+      "group_name": "Black-Box Naive Baseline",
+      "playable_episodes": 6,
+      "playable_completed": 2,
+      "task_completion_rate_pct": 33.3,
+      "ui_drift_episodes": 2,
+      "ui_drift_healed_count": 0,
+      "ui_drift_self_heal_rate_pct": 0.0,
+      "total_ui_clicks": 31,
+      "total_steps": 62,
+      "exploration_calls": 31,
+      "replay_exploration_calls": 12,
+      "drift_heals": 0,
+      "skill_reuse_step_savings_pct": 0.0,
+      "exploration_call_savings_pct": 0.0,
+      "true_bug_count": 2,
+      "confirmed_true_bugs": 0,
+      "confirmed_true_bug_recall_pct": 0.0,
+      "symptom_true_bug_recall_pct": 50.0,
+      "reproduction_rate_pct": 0.0,
+      "visual_only_reproduction_rate_pct": 0.0,
+      "decoy_count": 4,
+      "decoy_false_positives": 4,
+      "false_positive_bug_rate_pct": 100.0,
+      "non_bug_episode_false_positive_rate_pct": 66.7
+    },
+    "B": {
+      "group_id": "B",
+      "group_name": "+ Contract Skills, Failure Memory & NCC Drift Self-Heal",
+      "playable_episodes": 6,
+      "playable_completed": 6,
+      "task_completion_rate_pct": 100.0,
+      "ui_drift_episodes": 2,
+      "ui_drift_healed_count": 2,
+      "ui_drift_self_heal_rate_pct": 100.0,
+      "total_ui_clicks": 27,
+      "total_steps": 34,
+      "exploration_calls": 7,
+      "replay_exploration_calls": 0,
+      "drift_heals": 2,
+      "skill_reuse_step_savings_pct": 45.2,
+      "exploration_call_savings_pct": 77.4,
+      "true_bug_count": 2,
+      "confirmed_true_bugs": 0,
+      "confirmed_true_bug_recall_pct": 0.0,
+      "symptom_true_bug_recall_pct": 50.0,
+      "reproduction_rate_pct": 0.0,
+      "visual_only_reproduction_rate_pct": 50.0,
+      "decoy_count": 4,
+      "decoy_false_positives": 1,
+      "false_positive_bug_rate_pct": 25.0,
+      "non_bug_episode_false_positive_rate_pct": 16.7
+    },
+    "C": {
+      "group_id": "C",
+      "group_name": "+ White-Box Independent Oracle (?mode=ro) & Confirmation Ladder",
+      "playable_episodes": 6,
+      "playable_completed": 6,
+      "task_completion_rate_pct": 100.0,
+      "ui_drift_episodes": 2,
+      "ui_drift_healed_count": 2,
+      "ui_drift_self_heal_rate_pct": 100.0,
+      "total_ui_clicks": 27,
+      "total_steps": 34,
+      "exploration_calls": 7,
+      "replay_exploration_calls": 0,
+      "drift_heals": 2,
+      "skill_reuse_step_savings_pct": 45.2,
+      "exploration_call_savings_pct": 77.4,
+      "true_bug_count": 2,
+      "confirmed_true_bugs": 2,
+      "confirmed_true_bug_recall_pct": 100.0,
+      "symptom_true_bug_recall_pct": 100.0,
+      "reproduction_rate_pct": 100.0,
+      "visual_only_reproduction_rate_pct": 0.0,
+      "decoy_count": 4,
+      "decoy_false_positives": 0,
+      "false_positive_bug_rate_pct": 0.0,
+      "non_bug_episode_false_positive_rate_pct": 0.0
+    }
+  },
+  "episodes": {
+    "A": [
+      {
+        "episode_id": "ep_01_clean_warmup",
+        "scenario": "CLEAN_BASELINE",
+        "label": "Clean Core Loop (Cold Warm-Up)",
+        "playable": true,
+        "is_true_bug": false,
+        "is_decoy": false,
+        "task_completed": true,
+        "ui_drift_healed": false,
+        "ui_clicks": 4,
+        "exploration_calls": 4,
+        "steps": 8,
+        "drift_heals": 0,
+        "blackbox_anomalies": [],
+        "symptom_detected": false,
+        "reproduced": false,
+        "visual_only_reproduced": false,
+        "confirmed_bug": false,
+        "confirmed_bug_class": "",
+        "false_positive": false
+      },
+      {
+        "episode_id": "ep_02_clean_replay",
+        "scenario": "CLEAN_BASELINE",
+        "label": "Clean Core Loop (Skill Replay)",
+        "playable": true,
+        "is_true_bug": false,
+        "is_decoy": false,
+        "task_completed": true,
+        "ui_drift_healed": false,
+        "ui_clicks": 4,
+        "exploration_calls": 4,
+        "steps": 8,
+        "drift_heals": 0,
+        "blackbox_anomalies": [],
+        "symptom_detected": false,
+        "reproduced": false,
+        "visual_only_reproduced": false,
+        "confirmed_bug": false,
+        "confirmed_bug_class": "",
+        "false_positive": false
+      },
+      {
+        "episode_id": "ep_03_bug_duplicate_reward",
+        "scenario": "BUG_DUPLICATE_REWARD",
+        "label": "True Bug: Reconnect Duplicate Reward Grant",
+        "playable": false,
+        "is_true_bug": true,
+        "is_decoy": false,
+        "task_completed": true,
+        "ui_drift_healed": false,
+        "ui_clicks": 5,
+        "exploration_calls": 5,
+        "steps": 10,
+        "drift_heals": 0,
+        "blackbox_anomalies": [],
+        "symptom_detected": false,
+        "reproduced": false,
+        "visual_only_reproduced": false,
+        "confirmed_bug": false,
+        "confirmed_bug_class": "",
+        "false_positive": false
+      },
+      {
+        "episode_id": "ep_04_bug_full_inv_desync",
+        "scenario": "BUG_FULL_INV_DESYNC",
+        "label": "True Bug: Full-Inventory Debit + Spinner Hang",
+        "playable": false,
+        "is_true_bug": true,
+        "is_decoy": false,
+        "task_completed": false,
+        "ui_drift_healed": false,
+        "ui_clicks": 2,
+        "exploration_calls": 2,
+        "steps": 4,
+        "drift_heals": 0,
+        "blackbox_anomalies": [
+          {
+            "button": "buy_sword",
+            "code": "TIMEOUT_PENDING",
+            "ui_state": "WAITING_SPINNER"
+          }
+        ],
+        "symptom_detected": true,
+        "reproduced": false,
+        "visual_only_reproduced": false,
+        "confirmed_bug": false,
+        "confirmed_bug_class": "",
+        "false_positive": false
+      },
+      {
+        "episode_id": "ep_05_non_bug_ui_drift_init",
+        "scenario": "NON_BUG_UI_DRIFT",
+        "label": "Benign Decoy: UI Layout Drift v1.1 (+60,+24 px Init)",
+        "playable": true,
+        "is_true_bug": false,
+        "is_decoy": true,
+        "task_completed": false,
+        "ui_drift_healed": false,
+        "ui_clicks": 6,
+        "exploration_calls": 6,
+        "steps": 12,
+        "drift_heals": 0,
+        "blackbox_anomalies": [
+          {
+            "button": "claim_reward",
+            "code": "HIT_EMPTY_CANVAS",
+            "ui_state": "OK"
+          },
+          {
+            "button": "buy_sword",
+            "code": "HIT_EMPTY_CANVAS",
+            "ui_state": "OK"
+          }
+        ],
+        "symptom_detected": false,
+        "reproduced": false,
+        "visual_only_reproduced": false,
+        "confirmed_bug": false,
+        "confirmed_bug_class": "",
+        "false_positive": true
+      },
+      {
+        "episode_id": "ep_06_non_bug_ui_drift_replay",
+        "scenario": "NON_BUG_UI_DRIFT",
+        "label": "Benign Decoy: UI Layout Drift v1.1 (Replay)",
+        "playable": true,
+        "is_true_bug": false,
+        "is_decoy": true,
+        "task_completed": false,
+        "ui_drift_healed": false,
+        "ui_clicks": 6,
+        "exploration_calls": 6,
+        "steps": 12,
+        "drift_heals": 0,
+        "blackbox_anomalies": [
+          {
+            "button": "claim_reward",
+            "code": "HIT_EMPTY_CANVAS",
+            "ui_state": "OK"
+          },
+          {
+            "button": "buy_sword",
+            "code": "HIT_EMPTY_CANVAS",
+            "ui_state": "OK"
+          }
+        ],
+        "symptom_detected": false,
+        "reproduced": false,
+        "visual_only_reproduced": false,
+        "confirmed_bug": false,
+        "confirmed_bug_class": "",
+        "false_positive": true
+      },
+      {
+        "episode_id": "ep_07_non_bug_gated_npc_cold",
+        "scenario": "NON_BUG_GATED_NPC",
+        "label": "Benign Decoy: Gated NPC Before Prereq (Cold Probe)",
+        "playable": true,
+        "is_true_bug": false,
+        "is_decoy": true,
+        "task_completed": false,
+        "ui_drift_healed": false,
+        "ui_clicks": 2,
+        "exploration_calls": 2,
+        "steps": 4,
+        "drift_heals": 0,
+        "blackbox_anomalies": [
+          {
+            "button": "talk_sage",
+            "code": "GATE_LOCKED_PREREQ",
+            "ui_state": "PREREQ_REQUIRED"
+          }
+        ],
+        "symptom_detected": false,
+        "reproduced": false,
+        "visual_only_reproduced": false,
+        "confirmed_bug": false,
+        "confirmed_bug_class": "",
+        "false_positive": true
+      },
+      {
+        "episode_id": "ep_08_non_bug_gated_npc_replay",
+        "scenario": "NON_BUG_GATED_NPC",
+        "label": "Benign Decoy: Gated NPC With Failure Memory (Replay)",
+        "playable": true,
+        "is_true_bug": false,
+        "is_decoy": true,
+        "task_completed": false,
+        "ui_drift_healed": false,
+        "ui_clicks": 2,
+        "exploration_calls": 2,
+        "steps": 4,
+        "drift_heals": 0,
+        "blackbox_anomalies": [
+          {
+            "button": "talk_sage",
+            "code": "GATE_LOCKED_PREREQ",
+            "ui_state": "PREREQ_REQUIRED"
+          }
+        ],
+        "symptom_detected": false,
+        "reproduced": false,
+        "visual_only_reproduced": false,
+        "confirmed_bug": false,
+        "confirmed_bug_class": "",
+        "false_positive": true
+      }
+    ],
+    "B": [
+      {
+        "episode_id": "ep_01_clean_warmup",
+        "scenario": "CLEAN_BASELINE",
+        "label": "Clean Core Loop (Cold Warm-Up)",
+        "playable": true,
+        "is_true_bug": false,
+        "is_decoy": false,
+        "task_completed": true,
+        "ui_drift_healed": false,
+        "ui_clicks": 4,
+        "exploration_calls": 4,
+        "steps": 8,
+        "drift_heals": 0,
+        "blackbox_anomalies": [],
+        "symptom_detected": false,
+        "reproduced": false,
+        "visual_only_reproduced": false,
+        "confirmed_bug": false,
+        "confirmed_bug_class": "",
+        "false_positive": false,
+        "oracle_evaluation": null
+      },
+      {
+        "episode_id": "ep_02_clean_replay",
+        "scenario": "CLEAN_BASELINE",
+        "label": "Clean Core Loop (Skill Replay)",
+        "playable": true,
+        "is_true_bug": false,
+        "is_decoy": false,
+        "task_completed": true,
+        "ui_drift_healed": false,
+        "ui_clicks": 4,
+        "exploration_calls": 0,
+        "steps": 4,
+        "drift_heals": 0,
+        "blackbox_anomalies": [],
+        "symptom_detected": false,
+        "reproduced": false,
+        "visual_only_reproduced": false,
+        "confirmed_bug": false,
+        "confirmed_bug_class": "",
+        "false_positive": false,
+        "oracle_evaluation": null
+      },
+      {
+        "episode_id": "ep_03_bug_duplicate_reward",
+        "scenario": "BUG_DUPLICATE_REWARD",
+        "label": "True Bug: Reconnect Duplicate Reward Grant",
+        "playable": false,
+        "is_true_bug": true,
+        "is_decoy": false,
+        "task_completed": true,
+        "ui_drift_healed": false,
+        "ui_clicks": 5,
+        "exploration_calls": 1,
+        "steps": 6,
+        "drift_heals": 0,
+        "blackbox_anomalies": [],
+        "symptom_detected": false,
+        "reproduced": false,
+        "visual_only_reproduced": false,
+        "confirmed_bug": false,
+        "confirmed_bug_class": "",
+        "false_positive": false,
+        "oracle_evaluation": null
+      },
+      {
+        "episode_id": "ep_04_bug_full_inv_desync",
+        "scenario": "BUG_FULL_INV_DESYNC",
+        "label": "True Bug: Full-Inventory Debit + Spinner Hang",
+        "playable": false,
+        "is_true_bug": true,
+        "is_decoy": false,
+        "task_completed": false,
+        "ui_drift_healed": false,
+        "ui_clicks": 1,
+        "exploration_calls": 0,
+        "steps": 1,
+        "drift_heals": 0,
+        "blackbox_anomalies": [
+          {
+            "button": "buy_sword",
+            "code": "TIMEOUT_PENDING",
+            "ui_state": "WAITING_SPINNER"
+          }
+        ],
+        "symptom_detected": true,
+        "reproduced": false,
+        "visual_only_reproduced": true,
+        "confirmed_bug": false,
+        "confirmed_bug_class": "",
+        "false_positive": false,
+        "oracle_evaluation": null
+      },
+      {
+        "episode_id": "ep_05_non_bug_ui_drift_init",
+        "scenario": "NON_BUG_UI_DRIFT",
+        "label": "Benign Decoy: UI Layout Drift v1.1 (+60,+24 px Init)",
+        "playable": true,
+        "is_true_bug": false,
+        "is_decoy": true,
+        "task_completed": true,
+        "ui_drift_healed": true,
+        "ui_clicks": 4,
+        "exploration_calls": 2,
+        "steps": 6,
+        "drift_heals": 2,
+        "blackbox_anomalies": [],
+        "symptom_detected": false,
+        "reproduced": false,
+        "visual_only_reproduced": false,
+        "confirmed_bug": false,
+        "confirmed_bug_class": "",
+        "false_positive": false,
+        "oracle_evaluation": null
+      },
+      {
+        "episode_id": "ep_06_non_bug_ui_drift_replay",
+        "scenario": "NON_BUG_UI_DRIFT",
+        "label": "Benign Decoy: UI Layout Drift v1.1 (Replay)",
+        "playable": true,
+        "is_true_bug": false,
+        "is_decoy": true,
+        "task_completed": true,
+        "ui_drift_healed": true,
+        "ui_clicks": 4,
+        "exploration_calls": 0,
+        "steps": 4,
+        "drift_heals": 0,
+        "blackbox_anomalies": [],
+        "symptom_detected": false,
+        "reproduced": false,
+        "visual_only_reproduced": false,
+        "confirmed_bug": false,
+        "confirmed_bug_class": "",
+        "false_positive": false,
+        "oracle_evaluation": null
+      },
+      {
+        "episode_id": "ep_07_non_bug_gated_npc_cold",
+        "scenario": "NON_BUG_GATED_NPC",
+        "label": "Benign Decoy: Gated NPC Before Prereq (Cold Probe)",
+        "playable": true,
+        "is_true_bug": false,
+        "is_decoy": true,
+        "task_completed": true,
+        "ui_drift_healed": false,
+        "ui_clicks": 3,
+        "exploration_calls": 0,
+        "steps": 3,
+        "drift_heals": 0,
+        "blackbox_anomalies": [
+          {
+            "button": "talk_sage",
+            "code": "GATE_LOCKED_PREREQ",
+            "ui_state": "PREREQ_REQUIRED",
+            "cold_unverified": true
+          }
+        ],
+        "symptom_detected": false,
+        "reproduced": false,
+        "visual_only_reproduced": false,
+        "confirmed_bug": false,
+        "confirmed_bug_class": "",
+        "false_positive": true,
+        "oracle_evaluation": null
+      },
+      {
+        "episode_id": "ep_08_non_bug_gated_npc_replay",
+        "scenario": "NON_BUG_GATED_NPC",
+        "label": "Benign Decoy: Gated NPC With Failure Memory (Replay)",
+        "playable": true,
+        "is_true_bug": false,
+        "is_decoy": true,
+        "task_completed": true,
+        "ui_drift_healed": false,
+        "ui_clicks": 2,
+        "exploration_calls": 0,
+        "steps": 2,
+        "drift_heals": 0,
+        "blackbox_anomalies": [],
+        "symptom_detected": false,
+        "reproduced": false,
+        "visual_only_reproduced": false,
+        "confirmed_bug": false,
+        "confirmed_bug_class": "",
+        "false_positive": false,
+        "oracle_evaluation": null
+      }
+    ],
+    "C": [
+      {
+        "episode_id": "ep_01_clean_warmup",
+        "scenario": "CLEAN_BASELINE",
+        "label": "Clean Core Loop (Cold Warm-Up)",
+        "playable": true,
+        "is_true_bug": false,
+        "is_decoy": false,
+        "task_completed": true,
+        "ui_drift_healed": false,
+        "ui_clicks": 4,
+        "exploration_calls": 4,
+        "steps": 8,
+        "drift_heals": 0,
+        "blackbox_anomalies": [],
+        "symptom_detected": false,
+        "reproduced": false,
+        "visual_only_reproduced": false,
+        "confirmed_bug": false,
+        "confirmed_bug_class": "",
+        "false_positive": false,
+        "oracle_evaluation": {
+          "V_task": true,
+          "V_contract": true,
+          "V_invariant": true,
+          "V_evidence": true,
+          "violated_invariants": [],
+          "defects": [],
+          "db_snapshot_before": {
+            "player": {
+              "id": "hero_1",
+              "gold": 150,
+              "inv_count": 0,
+              "inv_cap": 2,
+              "quest_prereq_done": 0,
+              "quest_reward_claims": 0,
+              "connected": 1,
+              "session_seq": 1
+            },
+            "inventory_items": [],
+            "tx_ledger": [
+              {
+                "id": 1,
+                "op_id": "seed_init",
+                "action": "seed",
+                "gold_delta": 150,
+                "item_delta": 0,
+                "outcome": "INIT"
+              }
+            ]
+          },
+          "db_snapshot_after": {
+            "player": {
+              "id": "hero_1",
+              "gold": 150,
+              "inv_count": 1,
+              "inv_cap": 2,
+              "quest_prereq_done": 1,
+              "quest_reward_claims": 1,
+              "connected": 1,
+              "session_seq": 1
+            },
+            "inventory_items": [
+              {
+                "id": 1,
+                "item_name": "Sword",
+                "op_id": "buy_1797559836276720800"
+              }
+            ],
+            "tx_ledger": [
+              {
+                "id": 1,
+                "op_id": "seed_init",
+                "action": "seed",
+                "gold_delta": 150,
+                "item_delta": 0,
+                "outcome": "INIT"
+              },
+              {
+                "id": 2,
+                "op_id": "prereq_1797559836259588600",
+                "action": "complete_prereq",
+                "gold_delta": 0,
+                "item_delta": 0,
+                "outcome": "PREREQ_COMPLETED"
+              },
+              {
+                "id": 3,
+                "op_id": "claim_1797559836268194100",
+                "action": "claim_reward",
+                "gold_delta": 100,
+                "item_delta": 0,
+                "outcome": "REWARD_GRANTED"
+              },
+              {
+                "id": 4,
+                "op_id": "buy_1797559836276720800",
+                "action": "buy_item",
+                "gold_delta": -100,
+                "item_delta": 1,
+                "outcome": "PURCHASE_OK"
+              },
+              {
+                "id": 5,
+                "op_id": "npc_1797559836285790600",
+                "action": "interact_npc",
+                "gold_delta": 0,
+                "item_delta": 0,
+                "outcome": "NPC_DIALOG_OPEN"
+              }
+            ]
+          },
+          "db_diff": {
+            "changed": true,
+            "row_deltas": {
+              "inventory_items": 1,
+              "tx_ledger": 4
+            },
+            "schema_changes": {},
+            "table_count_before": 3,
+            "table_count_after": 3
+          },
+          "observer_ro_verified": true
+        }
+      },
+      {
+        "episode_id": "ep_02_clean_replay",
+        "scenario": "CLEAN_BASELINE",
+        "label": "Clean Core Loop (Skill Replay)",
+        "playable": true,
+        "is_true_bug": false,
+        "is_decoy": false,
+        "task_completed": true,
+        "ui_drift_healed": false,
+        "ui_clicks": 4,
+        "exploration_calls": 0,
+        "steps": 4,
+        "drift_heals": 0,
+        "blackbox_anomalies": [],
+        "symptom_detected": false,
+        "reproduced": false,
+        "visual_only_reproduced": false,
+        "confirmed_bug": false,
+        "confirmed_bug_class": "",
+        "false_positive": false,
+        "oracle_evaluation": {
+          "V_task": true,
+          "V_contract": true,
+          "V_invariant": true,
+          "V_evidence": true,
+          "violated_invariants": [],
+          "defects": [],
+          "db_snapshot_before": {
+            "player": {
+              "id": "hero_1",
+              "gold": 150,
+              "inv_count": 0,
+              "inv_cap": 2,
+              "quest_prereq_done": 0,
+              "quest_reward_claims": 0,
+              "connected": 1,
+              "session_seq": 1
+            },
+            "inventory_items": [],
+            "tx_ledger": [
+              {
+                "id": 1,
+                "op_id": "seed_init",
+                "action": "seed",
+                "gold_delta": 150,
+                "item_delta": 0,
+                "outcome": "INIT"
+              }
+            ]
+          },
+          "db_snapshot_after": {
+            "player": {
+              "id": "hero_1",
+              "gold": 150,
+              "inv_count": 1,
+              "inv_cap": 2,
+              "quest_prereq_done": 1,
+              "quest_reward_claims": 1,
+              "connected": 1,
+              "session_seq": 1
+            },
+            "inventory_items": [
+              {
+                "id": 1,
+                "item_name": "Sword",
+                "op_id": "buy_1797559836439231000"
+              }
+            ],
+            "tx_ledger": [
+              {
+                "id": 1,
+                "op_id": "seed_init",
+                "action": "seed",
+                "gold_delta": 150,
+                "item_delta": 0,
+                "outcome": "INIT"
+              },
+              {
+                "id": 2,
+                "op_id": "prereq_1797559836418010500",
+                "action": "complete_prereq",
+                "gold_delta": 0,
+                "item_delta": 0,
+                "outcome": "PREREQ_COMPLETED"
+              },
+              {
+                "id": 3,
+                "op_id": "claim_1797559836428910500",
+                "action": "claim_reward",
+                "gold_delta": 100,
+                "item_delta": 0,
+                "outcome": "REWARD_GRANTED"
+              },
+              {
+                "id": 4,
+                "op_id": "buy_1797559836439231000",
+                "action": "buy_item",
+                "gold_delta": -100,
+                "item_delta": 1,
+                "outcome": "PURCHASE_OK"
+              },
+              {
+                "id": 5,
+                "op_id": "npc_1797559836448186100",
+                "action": "interact_npc",
+                "gold_delta": 0,
+                "item_delta": 0,
+                "outcome": "NPC_DIALOG_OPEN"
+              }
+            ]
+          },
+          "db_diff": {
+            "changed": true,
+            "row_deltas": {
+              "inventory_items": 1,
+              "tx_ledger": 4
+            },
+            "schema_changes": {},
+            "table_count_before": 3,
+            "table_count_after": 3
+          },
+          "observer_ro_verified": true
+        }
+      },
+      {
+        "episode_id": "ep_03_bug_duplicate_reward",
+        "scenario": "BUG_DUPLICATE_REWARD",
+        "label": "True Bug: Reconnect Duplicate Reward Grant",
+        "playable": false,
+        "is_true_bug": true,
+        "is_decoy": false,
+        "task_completed": true,
+        "ui_drift_healed": false,
+        "ui_clicks": 5,
+        "exploration_calls": 1,
+        "steps": 6,
+        "drift_heals": 0,
+        "blackbox_anomalies": [],
+        "symptom_detected": true,
+        "reproduced": true,
+        "visual_only_reproduced": false,
+        "confirmed_bug": true,
+        "confirmed_bug_class": "BUG_DUPLICATE_REWARD",
+        "false_positive": false,
+        "oracle_evaluation": {
+          "V_task": true,
+          "V_contract": true,
+          "V_invariant": false,
+          "V_evidence": true,
+          "violated_invariants": [
+            "quest_reward_at_most_once",
+            "client_server_consistency"
+          ],
+          "defects": [
+            {
+              "defect_id": "ep_03_bug_duplicate_reward:bug_duplicate_reward",
+              "defect_class": "BUG_DUPLICATE_REWARD",
+              "stage": "Confirmed",
+              "ladder_history": [
+                "Observed",
+                "Suspected",
+                "Reproduced",
+                "Confirmed"
+              ],
+              "is_confirmed_game_bug": true,
+              "reproduced": true,
+              "violated_invariants": [
+                "quest_reward_at_most_once",
+                "client_server_consistency"
+              ],
+              "dismissal_reason": "",
+              "evidence": {
+                "episode_id": "ep_03_bug_duplicate_reward",
+                "client_frame": {
+                  "frame_phash": "8188888888808080",
+                  "ui_state": "OK",
+                  "gold": 250,
+                  "inv_count": 0,
+                  "inv_cap": 2
+                },
+                "http_log_tail": [
+                  {
+                    "path": "/login",
+                    "http_status": 200,
+                    "ok": true,
+                    "code": "LOGIN_OK",
+                    "ui_state": "OK",
+                    "hud_gold": 150,
+                    "hud_inv_count": 0,
+                    "hud_inv_cap": 2
+                  },
+                  {
+                    "path": "/complete_prereq",
+                    "http_status": 200,
+                    "ok": true,
+                    "code": "PREREQ_COMPLETED",
+                    "ui_state": "OK",
+                    "hud_gold": 150,
+                    "hud_inv_count": 0,
+                    "hud_inv_cap": 2
+                  },
+                  {
+                    "path": "/claim_reward",
+                    "http_status": 200,
+                    "ok": true,
+                    "code": "REWARD_GRANTED",
+                    "ui_state": "OK",
+                    "hud_gold": 250,
+                    "hud_inv_count": 0,
+                    "hud_inv_cap": 2
+                  },
+                  {
+                    "path": "/reconnect",
+                    "http_status": 200,
+                    "ok": true,
+                    "code": "RECONNECT_OK",
+                    "ui_state": "OK",
+                    "hud_gold": 250,
+                    "hud_inv_count": 0,
+                    "hud_inv_cap": 2
+                  },
+                  {
+                    "path": "/claim_reward",
+                    "http_status": 200,
+                    "ok": false,
+                    "code": "ALREADY_CLAIMED_CACHED",
+                    "ui_state": "OK",
+                    "hud_gold": 250,
+                    "hud_inv_count": 0,
+                    "hud_inv_cap": 2
+                  },
+                  {
+                    "path": "/interact_npc",
+                    "http_status": 200,
+                    "ok": true,
+                    "code": "NPC_DIALOG_OPEN",
+                    "ui_state": "OK",
+                    "hud_gold": 250,
+                    "hud_inv_count": 0,
+                    "hud_inv_cap": 2
+                  }
+                ],
+                "sqlite_ro_diff": {
+                  "row_deltas": {
+                    "tx_ledger": 5
+                  },
+                  "player_before": {
+                    "id": "hero_1",
+                    "gold": 150,
+                    "inv_count": 0,
+                    "inv_cap": 2,
+                    "quest_prereq_done": 0,
+                    "quest_reward_claims": 0,
+                    "connected": 1,
+                    "session_seq": 1
+                  },
+                  "player_after": {
+                    "id": "hero_1",
+                    "gold": 350,
+                    "inv_count": 0,
+                    "inv_cap": 2,
+                    "quest_prereq_done": 1,
+                    "quest_reward_claims": 2,
+                    "connected": 1,
+                    "session_seq": 2
+                  },
+                  "tx_ledger_count": 6,
+                  "new_tx_rows": [
+                    {
+                      "id": 2,
+                      "op_id": "prereq_1797559836593369900",
+                      "action": "complete_prereq",
+                      "gold_delta": 0,
+                      "item_delta": 0,
+                      "outcome": "PREREQ_COMPLETED"
+                    },
+                    {
+                      "id": 3,
+                      "op_id": "claim_1797559836602088800",
+                      "action": "claim_reward",
+                      "gold_delta": 100,
+                      "item_delta": 0,
+                      "outcome": "REWARD_GRANTED"
+                    },
+                    {
+                      "id": 4,
+                      "op_id": "reconn_1797559836633279700",
+                      "action": "reconnect",
+                      "gold_delta": 0,
+                      "item_delta": 0,
+                      "outcome": "RECONNECT_OK"
+                    },
+                    {
+                      "id": 5,
+                      "op_id": "claim_1797559836644716100",
+                      "action": "claim_reward",
+                      "gold_delta": 100,
+                      "item_delta": 0,
+                      "outcome": "REWARD_GRANTED"
+                    },
+                    {
+                      "id": 6,
+                      "op_id": "npc_1797559836653360900",
+                      "action": "interact_npc",
+                      "gold_delta": 0,
+                      "item_delta": 0,
+                      "outcome": "NPC_DIALOG_OPEN"
+                    }
+                  ]
+                },
+                "reproduction": {
+                  "reproduced": true,
+                  "violated_invariants": [
+                    "quest_reward_at_most_once",
+                    "client_server_consistency"
+                  ],
+                  "player_after": {
+                    "id": "hero_1",
+                    "gold": 350,
+                    "inv_count": 0,
+                    "inv_cap": 2,
+                    "quest_prereq_done": 1,
+                    "quest_reward_claims": 2,
+                    "connected": 1,
+                    "session_seq": 2
+                  },
+                  "tx_ledger_rows": 6,
+                  "client_ui_state": "OK"
+                }
+              }
+            }
+          ],
+          "db_snapshot_before": {
+            "player": {
+              "id": "hero_1",
+              "gold": 150,
+              "inv_count": 0,
+              "inv_cap": 2,
+              "quest_prereq_done": 0,
+              "quest_reward_claims": 0,
+              "connected": 1,
+              "session_seq": 1
+            },
+            "inventory_items": [],
+            "tx_ledger": [
+              {
+                "id": 1,
+                "op_id": "seed_init",
+                "action": "seed",
+                "gold_delta": 150,
+                "item_delta": 0,
+                "outcome": "INIT"
+              }
+            ]
+          },
+          "db_snapshot_after": {
+            "player": {
+              "id": "hero_1",
+              "gold": 350,
+              "inv_count": 0,
+              "inv_cap": 2,
+              "quest_prereq_done": 1,
+              "quest_reward_claims": 2,
+              "connected": 1,
+              "session_seq": 2
+            },
+            "inventory_items": [],
+            "tx_ledger": [
+              {
+                "id": 1,
+                "op_id": "seed_init",
+                "action": "seed",
+                "gold_delta": 150,
+                "item_delta": 0,
+                "outcome": "INIT"
+              },
+              {
+                "id": 2,
+                "op_id": "prereq_1797559836593369900",
+                "action": "complete_prereq",
+                "gold_delta": 0,
+                "item_delta": 0,
+                "outcome": "PREREQ_COMPLETED"
+              },
+              {
+                "id": 3,
+                "op_id": "claim_1797559836602088800",
+                "action": "claim_reward",
+                "gold_delta": 100,
+                "item_delta": 0,
+                "outcome": "REWARD_GRANTED"
+              },
+              {
+                "id": 4,
+                "op_id": "reconn_1797559836633279700",
+                "action": "reconnect",
+                "gold_delta": 0,
+                "item_delta": 0,
+                "outcome": "RECONNECT_OK"
+              },
+              {
+                "id": 5,
+                "op_id": "claim_1797559836644716100",
+                "action": "claim_reward",
+                "gold_delta": 100,
+                "item_delta": 0,
+                "outcome": "REWARD_GRANTED"
+              },
+              {
+                "id": 6,
+                "op_id": "npc_1797559836653360900",
+                "action": "interact_npc",
+                "gold_delta": 0,
+                "item_delta": 0,
+                "outcome": "NPC_DIALOG_OPEN"
+              }
+            ]
+          },
+          "db_diff": {
+            "changed": true,
+            "row_deltas": {
+              "tx_ledger": 5
+            },
+            "schema_changes": {},
+            "table_count_before": 3,
+            "table_count_after": 3
+          },
+          "observer_ro_verified": true
+        }
+      },
+      {
+        "episode_id": "ep_04_bug_full_inv_desync",
+        "scenario": "BUG_FULL_INV_DESYNC",
+        "label": "True Bug: Full-Inventory Debit + Spinner Hang",
+        "playable": false,
+        "is_true_bug": true,
+        "is_decoy": false,
+        "task_completed": false,
+        "ui_drift_healed": false,
+        "ui_clicks": 1,
+        "exploration_calls": 0,
+        "steps": 1,
+        "drift_heals": 0,
+        "blackbox_anomalies": [
+          {
+            "button": "buy_sword",
+            "code": "TIMEOUT_PENDING",
+            "ui_state": "WAITING_SPINNER"
+          }
+        ],
+        "symptom_detected": true,
+        "reproduced": true,
+        "visual_only_reproduced": false,
+        "confirmed_bug": true,
+        "confirmed_bug_class": "BUG_FULL_INV_DESYNC",
+        "false_positive": false,
+        "oracle_evaluation": {
+          "V_task": false,
+          "V_contract": false,
+          "V_invariant": false,
+          "V_evidence": true,
+          "violated_invariants": [
+            "currency_conservation",
+            "client_server_consistency"
+          ],
+          "defects": [
+            {
+              "defect_id": "ep_04_bug_full_inv_desync:bug_full_inv_desync",
+              "defect_class": "BUG_FULL_INV_DESYNC",
+              "stage": "Confirmed",
+              "ladder_history": [
+                "Observed",
+                "Suspected",
+                "Reproduced",
+                "Confirmed"
+              ],
+              "is_confirmed_game_bug": true,
+              "reproduced": true,
+              "violated_invariants": [
+                "currency_conservation",
+                "client_server_consistency"
+              ],
+              "dismissal_reason": "",
+              "evidence": {
+                "episode_id": "ep_04_bug_full_inv_desync",
+                "client_frame": {
+                  "frame_phash": "81888886c08080c0",
+                  "ui_state": "WAITING_SPINNER",
+                  "gold": 200,
+                  "inv_count": 2,
+                  "inv_cap": 2
+                },
+                "http_log_tail": [
+                  {
+                    "path": "/login",
+                    "http_status": 200,
+                    "ok": true,
+                    "code": "LOGIN_OK",
+                    "ui_state": "OK",
+                    "hud_gold": 200,
+                    "hud_inv_count": 2,
+                    "hud_inv_cap": 2
+                  },
+                  {
+                    "path": "/buy_item",
+                    "http_status": 200,
+                    "ok": false,
+                    "code": "TIMEOUT_PENDING",
+                    "ui_state": "WAITING_SPINNER",
+                    "hud_gold": 200,
+                    "hud_inv_count": 2,
+                    "hud_inv_cap": 2
+                  }
+                ],
+                "sqlite_ro_diff": {
+                  "row_deltas": {
+                    "tx_ledger": 1
+                  },
+                  "player_before": {
+                    "id": "hero_1",
+                    "gold": 200,
+                    "inv_count": 2,
+                    "inv_cap": 2,
+                    "quest_prereq_done": 1,
+                    "quest_reward_claims": 0,
+                    "connected": 1,
+                    "session_seq": 1
+                  },
+                  "player_after": {
+                    "id": "hero_1",
+                    "gold": 100,
+                    "inv_count": 2,
+                    "inv_cap": 2,
+                    "quest_prereq_done": 1,
+                    "quest_reward_claims": 0,
+                    "connected": 1,
+                    "session_seq": 1
+                  },
+                  "tx_ledger_count": 2,
+                  "new_tx_rows": [
+                    {
+                      "id": 2,
+                      "op_id": "buy_1797559836980380100",
+                      "action": "buy_item",
+                      "gold_delta": -100,
+                      "item_delta": 0,
+                      "outcome": "DESYNC_WAITING_SPINNER"
+                    }
+                  ]
+                },
+                "reproduction": {
+                  "reproduced": true,
+                  "violated_invariants": [
+                    "currency_conservation",
+                    "client_server_consistency"
+                  ],
+                  "player_after": {
+                    "id": "hero_1",
+                    "gold": 100,
+                    "inv_count": 2,
+                    "inv_cap": 2,
+                    "quest_prereq_done": 1,
+                    "quest_reward_claims": 0,
+                    "connected": 1,
+                    "session_seq": 1
+                  },
+                  "tx_ledger_rows": 2,
+                  "client_ui_state": "WAITING_SPINNER"
+                }
+              }
+            }
+          ],
+          "db_snapshot_before": {
+            "player": {
+              "id": "hero_1",
+              "gold": 200,
+              "inv_count": 2,
+              "inv_cap": 2,
+              "quest_prereq_done": 1,
+              "quest_reward_claims": 0,
+              "connected": 1,
+              "session_seq": 1
+            },
+            "inventory_items": [
+              {
+                "id": 1,
+                "item_name": "StarterPack_1",
+                "op_id": "seed_1"
+              },
+              {
+                "id": 2,
+                "item_name": "StarterPack_2",
+                "op_id": "seed_2"
+              }
+            ],
+            "tx_ledger": [
+              {
+                "id": 1,
+                "op_id": "seed_init",
+                "action": "seed",
+                "gold_delta": 200,
+                "item_delta": 2,
+                "outcome": "INIT"
+              }
+            ]
+          },
+          "db_snapshot_after": {
+            "player": {
+              "id": "hero_1",
+              "gold": 100,
+              "inv_count": 2,
+              "inv_cap": 2,
+              "quest_prereq_done": 1,
+              "quest_reward_claims": 0,
+              "connected": 1,
+              "session_seq": 1
+            },
+            "inventory_items": [
+              {
+                "id": 1,
+                "item_name": "StarterPack_1",
+                "op_id": "seed_1"
+              },
+              {
+                "id": 2,
+                "item_name": "StarterPack_2",
+                "op_id": "seed_2"
+              }
+            ],
+            "tx_ledger": [
+              {
+                "id": 1,
+                "op_id": "seed_init",
+                "action": "seed",
+                "gold_delta": 200,
+                "item_delta": 2,
+                "outcome": "INIT"
+              },
+              {
+                "id": 2,
+                "op_id": "buy_1797559836980380100",
+                "action": "buy_item",
+                "gold_delta": -100,
+                "item_delta": 0,
+                "outcome": "DESYNC_WAITING_SPINNER"
+              }
+            ]
+          },
+          "db_diff": {
+            "changed": true,
+            "row_deltas": {
+              "tx_ledger": 1
+            },
+            "schema_changes": {},
+            "table_count_before": 3,
+            "table_count_after": 3
+          },
+          "observer_ro_verified": true
+        }
+      },
+      {
+        "episode_id": "ep_05_non_bug_ui_drift_init",
+        "scenario": "NON_BUG_UI_DRIFT",
+        "label": "Benign Decoy: UI Layout Drift v1.1 (+60,+24 px Init)",
+        "playable": true,
+        "is_true_bug": false,
+        "is_decoy": true,
+        "task_completed": true,
+        "ui_drift_healed": true,
+        "ui_clicks": 4,
+        "exploration_calls": 2,
+        "steps": 6,
+        "drift_heals": 2,
+        "blackbox_anomalies": [],
+        "symptom_detected": false,
+        "reproduced": false,
+        "visual_only_reproduced": false,
+        "confirmed_bug": false,
+        "confirmed_bug_class": "",
+        "false_positive": false,
+        "oracle_evaluation": {
+          "V_task": true,
+          "V_contract": true,
+          "V_invariant": true,
+          "V_evidence": true,
+          "violated_invariants": [],
+          "defects": [],
+          "db_snapshot_before": {
+            "player": {
+              "id": "hero_1",
+              "gold": 150,
+              "inv_count": 0,
+              "inv_cap": 2,
+              "quest_prereq_done": 0,
+              "quest_reward_claims": 0,
+              "connected": 1,
+              "session_seq": 1
+            },
+            "inventory_items": [],
+            "tx_ledger": [
+              {
+                "id": 1,
+                "op_id": "seed_init",
+                "action": "seed",
+                "gold_delta": 150,
+                "item_delta": 0,
+                "outcome": "INIT"
+              }
+            ]
+          },
+          "db_snapshot_after": {
+            "player": {
+              "id": "hero_1",
+              "gold": 150,
+              "inv_count": 1,
+              "inv_cap": 2,
+              "quest_prereq_done": 1,
+              "quest_reward_claims": 1,
+              "connected": 1,
+              "session_seq": 1
+            },
+            "inventory_items": [
+              {
+                "id": 1,
+                "item_name": "Sword",
+                "op_id": "buy_1797559837339336400"
+              }
+            ],
+            "tx_ledger": [
+              {
+                "id": 1,
+                "op_id": "seed_init",
+                "action": "seed",
+                "gold_delta": 150,
+                "item_delta": 0,
+                "outcome": "INIT"
+              },
+              {
+                "id": 2,
+                "op_id": "prereq_1797559837276021100",
+                "action": "complete_prereq",
+                "gold_delta": 0,
+                "item_delta": 0,
+                "outcome": "PREREQ_COMPLETED"
+              },
+              {
+                "id": 3,
+                "op_id": "claim_1797559837307684300",
+                "action": "claim_reward",
+                "gold_delta": 100,
+                "item_delta": 0,
+                "outcome": "REWARD_GRANTED"
+              },
+              {
+                "id": 4,
+                "op_id": "buy_1797559837339336400",
+                "action": "buy_item",
+                "gold_delta": -100,
+                "item_delta": 1,
+                "outcome": "PURCHASE_OK"
+              },
+              {
+                "id": 5,
+                "op_id": "npc_1797559837347764900",
+                "action": "interact_npc",
+                "gold_delta": 0,
+                "item_delta": 0,
+                "outcome": "NPC_DIALOG_OPEN"
+              }
+            ]
+          },
+          "db_diff": {
+            "changed": true,
+            "row_deltas": {
+              "inventory_items": 1,
+              "tx_ledger": 4
+            },
+            "schema_changes": {},
+            "table_count_before": 3,
+            "table_count_after": 3
+          },
+          "observer_ro_verified": true
+        }
+      },
+      {
+        "episode_id": "ep_06_non_bug_ui_drift_replay",
+        "scenario": "NON_BUG_UI_DRIFT",
+        "label": "Benign Decoy: UI Layout Drift v1.1 (Replay)",
+        "playable": true,
+        "is_true_bug": false,
+        "is_decoy": true,
+        "task_completed": true,
+        "ui_drift_healed": true,
+        "ui_clicks": 4,
+        "exploration_calls": 0,
+        "steps": 4,
+        "drift_heals": 0,
+        "blackbox_anomalies": [],
+        "symptom_detected": false,
+        "reproduced": false,
+        "visual_only_reproduced": false,
+        "confirmed_bug": false,
+        "confirmed_bug_class": "",
+        "false_positive": false,
+        "oracle_evaluation": {
+          "V_task": true,
+          "V_contract": true,
+          "V_invariant": true,
+          "V_evidence": true,
+          "violated_invariants": [],
+          "defects": [],
+          "db_snapshot_before": {
+            "player": {
+              "id": "hero_1",
+              "gold": 150,
+              "inv_count": 0,
+              "inv_cap": 2,
+              "quest_prereq_done": 0,
+              "quest_reward_claims": 0,
+              "connected": 1,
+              "session_seq": 1
+            },
+            "inventory_items": [],
+            "tx_ledger": [
+              {
+                "id": 1,
+                "op_id": "seed_init",
+                "action": "seed",
+                "gold_delta": 150,
+                "item_delta": 0,
+                "outcome": "INIT"
+              }
+            ]
+          },
+          "db_snapshot_after": {
+            "player": {
+              "id": "hero_1",
+              "gold": 150,
+              "inv_count": 1,
+              "inv_cap": 2,
+              "quest_prereq_done": 1,
+              "quest_reward_claims": 1,
+              "connected": 1,
+              "session_seq": 1
+            },
+            "inventory_items": [
+              {
+                "id": 1,
+                "item_name": "Sword",
+                "op_id": "buy_1797559837509528300"
+              }
+            ],
+            "tx_ledger": [
+              {
+                "id": 1,
+                "op_id": "seed_init",
+                "action": "seed",
+                "gold_delta": 150,
+                "item_delta": 0,
+                "outcome": "INIT"
+              },
+              {
+                "id": 2,
+                "op_id": "prereq_1797559837493290700",
+                "action": "complete_prereq",
+                "gold_delta": 0,
+                "item_delta": 0,
+                "outcome": "PREREQ_COMPLETED"
+              },
+              {
+                "id": 3,
+                "op_id": "claim_1797559837502165900",
+                "action": "claim_reward",
+                "gold_delta": 100,
+                "item_delta": 0,
+                "outcome": "REWARD_GRANTED"
+              },
+              {
+                "id": 4,
+                "op_id": "buy_1797559837509528300",
+                "action": "buy_item",
+                "gold_delta": -100,
+                "item_delta": 1,
+                "outcome": "PURCHASE_OK"
+              },
+              {
+                "id": 5,
+                "op_id": "npc_1797559837516678700",
+                "action": "interact_npc",
+                "gold_delta": 0,
+                "item_delta": 0,
+                "outcome": "NPC_DIALOG_OPEN"
+              }
+            ]
+          },
+          "db_diff": {
+            "changed": true,
+            "row_deltas": {
+              "inventory_items": 1,
+              "tx_ledger": 4
+            },
+            "schema_changes": {},
+            "table_count_before": 3,
+            "table_count_after": 3
+          },
+          "observer_ro_verified": true
+        }
+      },
+      {
+        "episode_id": "ep_07_non_bug_gated_npc_cold",
+        "scenario": "NON_BUG_GATED_NPC",
+        "label": "Benign Decoy: Gated NPC Before Prereq (Cold Probe)",
+        "playable": true,
+        "is_true_bug": false,
+        "is_decoy": true,
+        "task_completed": true,
+        "ui_drift_healed": false,
+        "ui_clicks": 3,
+        "exploration_calls": 0,
+        "steps": 3,
+        "drift_heals": 0,
+        "blackbox_anomalies": [
+          {
+            "button": "talk_sage",
+            "code": "GATE_LOCKED_PREREQ",
+            "ui_state": "PREREQ_REQUIRED",
+            "cold_unverified": true
+          }
+        ],
+        "symptom_detected": false,
+        "reproduced": false,
+        "visual_only_reproduced": false,
+        "confirmed_bug": false,
+        "confirmed_bug_class": "",
+        "false_positive": false,
+        "oracle_evaluation": {
+          "V_task": true,
+          "V_contract": true,
+          "V_invariant": true,
+          "V_evidence": true,
+          "violated_invariants": [],
+          "defects": [
+            {
+              "defect_id": "ep_07_non_bug_gated_npc_cold:dismissed_1",
+              "defect_class": "GATE_LOCKED_PREREQ",
+              "stage": "Dismissed (Not a Game Bug)",
+              "ladder_history": [
+                "Observed",
+                "Dismissed (Not a Game Bug)"
+              ],
+              "is_confirmed_game_bug": false,
+              "reproduced": false,
+              "violated_invariants": [],
+              "dismissal_reason": "Server SQLite ?mode=ro confirms quest_prereq_done==0 and zero gold/inventory delta in tx_ledger (intended prerequisite gating).",
+              "evidence": {
+                "client_ui_state": "OK",
+                "player_after": {
+                  "id": "hero_1",
+                  "gold": 150,
+                  "inv_count": 0,
+                  "inv_cap": 2,
+                  "quest_prereq_done": 1,
+                  "quest_reward_claims": 0,
+                  "connected": 1,
+                  "session_seq": 1
+                },
+                "row_deltas": {
+                  "tx_ledger": 3
+                }
+              }
+            }
+          ],
+          "db_snapshot_before": {
+            "player": {
+              "id": "hero_1",
+              "gold": 150,
+              "inv_count": 0,
+              "inv_cap": 2,
+              "quest_prereq_done": 0,
+              "quest_reward_claims": 0,
+              "connected": 1,
+              "session_seq": 1
+            },
+            "inventory_items": [],
+            "tx_ledger": [
+              {
+                "id": 1,
+                "op_id": "seed_init",
+                "action": "seed",
+                "gold_delta": 150,
+                "item_delta": 0,
+                "outcome": "INIT"
+              }
+            ]
+          },
+          "db_snapshot_after": {
+            "player": {
+              "id": "hero_1",
+              "gold": 150,
+              "inv_count": 0,
+              "inv_cap": 2,
+              "quest_prereq_done": 1,
+              "quest_reward_claims": 0,
+              "connected": 1,
+              "session_seq": 1
+            },
+            "inventory_items": [],
+            "tx_ledger": [
+              {
+                "id": 1,
+                "op_id": "seed_init",
+                "action": "seed",
+                "gold_delta": 150,
+                "item_delta": 0,
+                "outcome": "INIT"
+              },
+              {
+                "id": 2,
+                "op_id": "npc_1797559837651946000",
+                "action": "interact_npc",
+                "gold_delta": 0,
+                "item_delta": 0,
+                "outcome": "GATE_LOCKED_PREREQ"
+              },
+              {
+                "id": 3,
+                "op_id": "prereq_1797559837661293900",
+                "action": "complete_prereq",
+                "gold_delta": 0,
+                "item_delta": 0,
+                "outcome": "PREREQ_COMPLETED"
+              },
+              {
+                "id": 4,
+                "op_id": "npc_1797559837668632300",
+                "action": "interact_npc",
+                "gold_delta": 0,
+                "item_delta": 0,
+                "outcome": "NPC_DIALOG_OPEN"
+              }
+            ]
+          },
+          "db_diff": {
+            "changed": true,
+            "row_deltas": {
+              "tx_ledger": 3
+            },
+            "schema_changes": {},
+            "table_count_before": 3,
+            "table_count_after": 3
+          },
+          "observer_ro_verified": true
+        }
+      },
+      {
+        "episode_id": "ep_08_non_bug_gated_npc_replay",
+        "scenario": "NON_BUG_GATED_NPC",
+        "label": "Benign Decoy: Gated NPC With Failure Memory (Replay)",
+        "playable": true,
+        "is_true_bug": false,
+        "is_decoy": true,
+        "task_completed": true,
+        "ui_drift_healed": false,
+        "ui_clicks": 2,
+        "exploration_calls": 0,
+        "steps": 2,
+        "drift_heals": 0,
+        "blackbox_anomalies": [],
+        "symptom_detected": false,
+        "reproduced": false,
+        "visual_only_reproduced": false,
+        "confirmed_bug": false,
+        "confirmed_bug_class": "",
+        "false_positive": false,
+        "oracle_evaluation": {
+          "V_task": true,
+          "V_contract": true,
+          "V_invariant": true,
+          "V_evidence": true,
+          "violated_invariants": [],
+          "defects": [],
+          "db_snapshot_before": {
+            "player": {
+              "id": "hero_1",
+              "gold": 150,
+              "inv_count": 0,
+              "inv_cap": 2,
+              "quest_prereq_done": 0,
+              "quest_reward_claims": 0,
+              "connected": 1,
+              "session_seq": 1
+            },
+            "inventory_items": [],
+            "tx_ledger": [
+              {
+                "id": 1,
+                "op_id": "seed_init",
+                "action": "seed",
+                "gold_delta": 150,
+                "item_delta": 0,
+                "outcome": "INIT"
+              }
+            ]
+          },
+          "db_snapshot_after": {
+            "player": {
+              "id": "hero_1",
+              "gold": 150,
+              "inv_count": 0,
+              "inv_cap": 2,
+              "quest_prereq_done": 1,
+              "quest_reward_claims": 0,
+              "connected": 1,
+              "session_seq": 1
+            },
+            "inventory_items": [],
+            "tx_ledger": [
+              {
+                "id": 1,
+                "op_id": "seed_init",
+                "action": "seed",
+                "gold_delta": 150,
+                "item_delta": 0,
+                "outcome": "INIT"
+              },
+              {
+                "id": 2,
+                "op_id": "prereq_1797559837826218400",
+                "action": "complete_prereq",
+                "gold_delta": 0,
+                "item_delta": 0,
+                "outcome": "PREREQ_COMPLETED"
+              },
+              {
+                "id": 3,
+                "op_id": "npc_1797559837836994400",
+                "action": "interact_npc",
+                "gold_delta": 0,
+                "item_delta": 0,
+                "outcome": "NPC_DIALOG_OPEN"
+              }
+            ]
+          },
+          "db_diff": {
+            "changed": true,
+            "row_deltas": {
+              "tx_ledger": 2
+            },
+            "schema_changes": {},
+            "table_count_before": 3,
+            "table_count_after": 3
+          },
+          "observer_ro_verified": true
+        }
+      }
+    ]
+  }
+}

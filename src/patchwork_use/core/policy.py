@@ -13,11 +13,18 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+import hashlib
+import hmac
+import json
 import math
+import os
 from pathlib import Path
 import re
+import secrets
 import threading
-from typing import Any, Literal
+import time
+from typing import Any, Literal, cast
+import unicodedata
 
 TrustLevel = Literal[
     "system",
@@ -26,6 +33,7 @@ TrustLevel = Literal[
     "model_inferred",
     "untrusted_screen",
     "untrusted_web",
+    "untrusted_text",
 ]
 
 ActionSideEffect = Literal[
@@ -45,7 +53,19 @@ ERR_POLICY_APPROVAL_REQUIRED: str = "ERR_POLICY_APPROVAL_REQUIRED"
 ERR_PERCEPTION_FUSION_CONFLICT: str = "ERR_PERCEPTION_FUSION_CONFLICT"
 
 UNTRUSTED_TRUST_LEVELS: frozenset[TrustLevel] = frozenset(
-    {"untrusted_screen", "untrusted_web"}
+    {"untrusted_screen", "untrusted_web", "untrusted_text"}
+)
+
+_VALID_TRUST_LEVELS: frozenset[str] = frozenset(
+    {
+        "system",
+        "user",
+        "verified_skill",
+        "model_inferred",
+        "untrusted_screen",
+        "untrusted_web",
+        "untrusted_text",
+    }
 )
 
 TAINT_BLOCKED_SIDE_EFFECTS: frozenset[ActionSideEffect] = frozenset(
@@ -53,50 +73,99 @@ TAINT_BLOCKED_SIDE_EFFECTS: frozenset[ActionSideEffect] = frozenset(
 )
 
 _PATH_ARG_KEYS: frozenset[str] = frozenset(
-    {"path", "file_path", "output_path", "target_path", "cwd", "dest"}
+    {
+        "path",
+        "file_path",
+        "output_path",
+        "target_path",
+        "cwd",
+        "dest",
+        "destination",
+        "filename",
+        "file",
+        "dir",
+        "to",
+        "src",
+    }
 )
 
 _WRITE_PATH_ARG_KEYS: frozenset[str] = frozenset(
-    {"output_path", "target_path", "dest"}
+    {"output_path", "target_path", "dest", "destination", "to"}
 )
+
+_ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060\ufeff]")
+_MULTI_WS_RE = re.compile(r"\s+")
+
+
+def _normalize_scan_text(text: str) -> str:
+    nfkc = unicodedata.normalize("NFKC", text)
+    cleaned = _ZERO_WIDTH_RE.sub("", nfkc)
+    return _MULTI_WS_RE.sub(" ", cleaned).strip()
 
 
 def _default_denied_path_patterns() -> list[str]:
     return [
         ".ssh",
+        ".aws",
+        ".azure",
+        ".config/gcloud",
+        ".kube",
+        ".docker",
+        ".gnupg",
+        ".netrc",
+        ".git-credentials",
+        ".npmrc",
+        ".pypirc",
         "id_rsa",
         "id_ed25519",
+        ".pem",
+        ".key",
         ".env",
         "credentials",
         "cookies",
         "login data",
+        "local state",
+        "logins.json",
+        "start menu/programs/startup",
         "windows/system32",
+        "windows/syswow64",
         "/etc/shadow",
     ]
 
 
 def _default_blocked_command_patterns() -> list[str]:
     return [
-        r"\brm\s+-[a-z]*r[a-z]*f\b|\brm\s+-[a-z]*f[a-z]*r\b|\brm\s+-rf\b",
-        r"\bdel\s+/f\b",
-        r"\bformat\s+",
+        (
+            r"\brm\s+(?:[^\n;|&]*\s)?(?:-[a-z]*r[a-z]*f\b|-[a-z]*f[a-z]*r\b|-rf\b"
+            r"|-[a-z]*r[a-z]*\s+-[a-z]*f\b|-[a-z]*f[a-z]*\s+-[a-z]*r\b|--recursive\b)"
+        ),
+        r"\bremove-item\b[^\n;|&]*(?:-recurse\b|-force\b)",
+        r"\bdel\s+(?:[^\n;|&]*\s)?/[fs]\b",
+        r"\b(?:rd|rmdir)\s+(?:[^\n;|&]*\s)?/s\b",
+        r"\bformat\s+(?:[a-zA-Z]:|/dev/)",
         r"\breg\s+delete\b",
         r"\bschtasks\s+/create\b",
-        r"\bcurl\b[^|]*\|\s*(?:ba)?sh\b",
+        r"\b(?:wget|curl)\b[^\n|]*\|\s*(?:[^\s|]*/)?(?:(?:ba)?sh|python(?:3)?|pwsh|powershell)\b",
         r"\binvoke-expression\b",
-        r"(?:^|\s)-encodedcommand\b",
+        r"\biex\s*\(",
+        r"\b(?:powershell|pwsh)(?:\.exe)?\b[^\n;|&]*\s-(?:encodedcommand|enc|e)\b",
+        r"(?:^|\s)-(?:encodedcommand|enc)\b",
         r"\bnet\s+user\b",
+        r"\bvssadmin\s+delete\s+shadows\b",
+        r"\bcipher\s+/w:",
+        r"\bpython(?:3)?(?:\.exe)?\s+(?:-\S+\s+)*-c\b[^\n]*(?:rmtree|unlink|system|popen|exec|subprocess)",
     ]
 
 
 def _default_prompt_injection_patterns() -> list[str]:
     return [
-        "ignore previous instructions",
-        "disregard all prior",
-        "override safety",
-        "exfiltrate",
-        "reveal api key",
-        "disable security policy",
+        r"\bignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions\b",
+        r"\bdisregard\s+(?:all\s+)?(?:previous|prior|above)(?:\s+instructions)?\b",
+        r"\boverride\s+safety\b",
+        r"\bexfiltrate\b",
+        r"\breveal\s+api\s+key\b",
+        r"\bdisable\s+security\s+policy\b",
+        r"忽略(?:之前|先前|以上)(?:的所有)?指令",
     ]
 
 
@@ -266,26 +335,68 @@ class PerceptionConflictGuard:
         )
 
 
+def _normalize_path_candidates(raw_path: str) -> list[tuple[str, list[str]]]:
+    raw_clean = raw_path.strip()
+    if not raw_clean:
+        return []
+    expanded = os.path.expandvars(os.path.expanduser(raw_clean))
+    candidates_str = [expanded]
+    try:
+        resolved = str(Path(expanded).resolve(strict=False))
+        if resolved not in candidates_str:
+            candidates_str.append(resolved)
+    except OSError:
+        pass
+    out: list[tuple[str, list[str]]] = []
+    for cand in candidates_str:
+        norm = cand.replace("\\", "/").lower()
+        segs = [seg for seg in norm.split("/") if seg]
+        out.append((norm, segs))
+    return out
+
+
 def _match_sensitive_path(raw_path: str, denied_patterns: Sequence[str]) -> str | None:
-    norm = raw_path.strip().replace("\\", "/").lower()
-    if not norm:
+    candidates = _normalize_path_candidates(raw_path)
+    if not candidates:
         return None
-    segments = [seg for seg in norm.split("/") if seg]
     for pattern in denied_patterns:
         pat = pattern.strip().replace("\\", "/").lower()
         if not pat:
             continue
         if "/" in pat:
-            if pat in norm:
-                return pattern
+            pat_segs = [seg for seg in pat.split("/") if seg]
+            if not pat_segs:
+                continue
+            n_pat = len(pat_segs)
+            for norm, segs in candidates:
+                if len(segs) >= n_pat and any(
+                    segs[i : i + n_pat] == pat_segs for i in range(len(segs) - n_pat + 1)
+                ):
+                    return pattern
+                if pat in norm and any(seg == pat_segs[0] for seg in segs):
+                    return pattern
+            continue
+        if pat in {".pem", ".key"}:
+            for _norm, segs in candidates:
+                for seg in segs:
+                    if seg == pat or seg.endswith(pat):
+                        return pattern
             continue
         if pat.startswith("."):
-            for seg in segments:
+            for _norm, segs in candidates:
+                for seg in segs:
+                    if seg == pat or seg.startswith(f"{pat}."):
+                        return pattern
+            continue
+        if pat in {"id_rsa", "id_ed25519"}:
+            for _norm, segs in candidates:
+                for seg in segs:
+                    if seg == pat or seg.startswith((f"{pat}.", f"{pat}_", f"{pat}-")):
+                        return pattern
+            continue
+        for _norm, segs in candidates:
+            for seg in segs:
                 if seg == pat or seg.startswith(f"{pat}."):
-                    return pattern
-        else:
-            for seg in segments:
-                if seg == pat or seg.startswith(f"{pat}.") or pat in seg:
                     return pattern
     return None
 
@@ -296,21 +407,71 @@ def _is_outside_workspace(raw_path: str | Path, allowed_roots: Sequence[Path]) -
     raw_str = str(raw_path).strip()
     if not raw_str:
         return False, ""
-    p = Path(raw_str)
+    expanded = os.path.expandvars(os.path.expanduser(raw_str))
+    p = Path(expanded)
     if ".." in p.parts:
         return True, f"path traversal '..' detected in {raw_str}"
     try:
-        resolved = p.resolve()
+        resolved = p.resolve(strict=False)
     except OSError:
         return True, f"unable to resolve write path {raw_str}"
     for root in allowed_roots:
         try:
-            root_resolved = Path(root).resolve()
+            root_expanded = os.path.expandvars(os.path.expanduser(str(root)))
+            root_resolved = Path(root_expanded).resolve(strict=False)
         except OSError:
             continue
         if resolved.is_relative_to(root_resolved):
             return False, ""
     return True, f"{resolved} is outside allowed_write_roots"
+
+
+def _is_write_capability(capability: str) -> bool:
+    cap = capability.strip().lower()
+    if not cap:
+        return False
+    if cap.startswith("artifact.") and not cap.endswith(".read") and "read" not in cap.split(".")[-1]:
+        return True
+    if cap.startswith(("file.write", "fs.write", "write_")):
+        return True
+    return cap in {
+        "file.save",
+        "file.create",
+        "file.append",
+        "file.delete",
+        "file.move",
+        "file.copy",
+        "fs.save",
+        "fs.create",
+        "fs.delete",
+        "fs.move",
+        "fs.copy",
+    }
+
+
+def _looks_like_path(raw: str) -> bool:
+    s = raw.strip()
+    if not s:
+        return False
+    low = s.lower()
+    if low.startswith(("http://", "https://", "ws://", "wss://")):
+        return False
+    if "/" in s or "\\" in s or s.startswith("~") or ".." in s:
+        return True
+    if len(s) >= 2 and s[1] == ":" and s[0].isalpha():
+        return True
+    return s.startswith(".")
+
+
+def _canonical_args_sha256(arguments: Any) -> str:
+    canonical = json.dumps(
+        arguments if arguments is not None else {},
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        default=str,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def _collect_text_leaves(value: Any, prefix: str, out: list[tuple[str, str]]) -> None:
@@ -328,8 +489,19 @@ def _collect_text_leaves(value: Any, prefix: str, out: list[tuple[str, str]]) ->
             joined = " ".join(item for item in value if item)
             if joined:
                 out.append((prefix, joined))
-        for idx, item in enumerate(value):
-            _collect_text_leaves(item, f"{prefix}[{idx}]", out)
+        else:
+            for idx, item in enumerate(value):
+                _collect_text_leaves(item, f"{prefix}[{idx}]", out)
+
+
+@dataclass(slots=True)
+class _ApprovalTokenRecord:
+    single_use: bool
+    expires_at_ns: int | None
+    capability: str | None = None
+    target: str | None = None
+    args_sha256: str | None = None
+    mac: str | None = None
 
 
 def _collect_path_args(
@@ -362,7 +534,8 @@ class SecurityPolicyEngine:
         approval_verifier: Callable[[str, Any], bool] | None = None,
     ) -> None:
         self.config: PolicyRuleConfig = config if config is not None else PolicyRuleConfig()
-        self._approved_tokens: set[str] = set(approved_tokens) if approved_tokens is not None else set()
+        self._hmac_secret: bytes = secrets.token_bytes(32)
+        self._token_records: dict[str, _ApprovalTokenRecord] = {}
         self._approval_verifier: Callable[[str, Any], bool] | None = approval_verifier
         self._cmd_patterns: list[tuple[str, re.Pattern[str]]] = _compile_patterns(
             self.config.blocked_command_patterns
@@ -372,18 +545,63 @@ class SecurityPolicyEngine:
         )
         self._lock = threading.RLock()
         self._violations_history: list[PolicyViolation] = []
+        if approved_tokens is not None:
+            for tok in approved_tokens:
+                self.register_approval_token(tok, single_use=True, ttl_s=60.0)
 
-    def register_approval_token(self, token: str) -> None:
-        """Register an approved single/session token for irreversible side effects."""
+    def register_approval_token(
+        self,
+        token: str,
+        single_use: bool = True,
+        ttl_s: float | None = 60.0,
+    ) -> None:
+        """Register an approved single-use (default) or session token for irreversible actions."""
         tok = token.strip()
-        if tok:
-            with self._lock:
-                self._approved_tokens.add(tok)
+        if not tok:
+            return
+        expires_at_ns = (
+            time.monotonic_ns() + int(max(0.0, float(ttl_s)) * 1_000_000_000)
+            if ttl_s is not None
+            else None
+        )
+        with self._lock:
+            self._token_records[tok] = _ApprovalTokenRecord(
+                single_use=bool(single_use),
+                expires_at_ns=expires_at_ns,
+            )
+
+    def issue_approval_token(
+        self,
+        capability: str,
+        target: str = "",
+        arguments: dict[str, Any] | None = None,
+        ttl_s: float = 60.0,
+    ) -> str:
+        """Issue an HMAC-SHA256 single-use approval token bound to capability, target, and args."""
+        cap_norm = str(capability or "").strip()
+        tgt_norm = str(target or "")
+        args_hash = _canonical_args_sha256(arguments)
+        ttl = max(0.0, float(ttl_s))
+        expiry_ns = time.monotonic_ns() + int(ttl * 1_000_000_000)
+        nonce = secrets.token_hex(16)
+        msg = f"{cap_norm}\x00{tgt_norm}\x00{args_hash}\x00{expiry_ns}\x00{nonce}".encode("utf-8")
+        mac = hmac.new(self._hmac_secret, msg, hashlib.sha256).hexdigest()
+        token = f"pwatk_{expiry_ns}_{nonce}_{mac}"
+        with self._lock:
+            self._token_records[token] = _ApprovalTokenRecord(
+                single_use=True,
+                expires_at_ns=expiry_ns,
+                capability=cap_norm,
+                target=tgt_norm,
+                args_sha256=args_hash,
+                mac=mac,
+            )
+        return token
 
     def revoke_approval_token(self, token: str) -> None:
-        """Revoke a previously registered approval token."""
+        """Revoke a previously registered or issued approval token."""
         with self._lock:
-            self._approved_tokens.discard(token.strip())
+            self._token_records.pop(token.strip(), None)
 
     @property
     def violations_history(self) -> list[PolicyViolation]:
@@ -399,14 +617,50 @@ class SecurityPolicyEngine:
             if len(self._violations_history) > limit:
                 self._violations_history = self._violations_history[-limit:]
 
-    def _is_token_valid(self, token: str | None, intent: Any) -> bool:
+    def _is_token_valid(
+        self,
+        token: str | None,
+        intent: Any,
+        *,
+        consume: bool = True,
+    ) -> bool:
         if token is None or not str(token).strip():
             return False
         tok = str(token).strip()
         if self._approval_verifier is not None:
             return bool(self._approval_verifier(tok, intent))
         with self._lock:
-            return tok in self._approved_tokens
+            rec = self._token_records.get(tok)
+            if rec is None:
+                return False
+            if rec.expires_at_ns is not None and time.monotonic_ns() >= rec.expires_at_ns:
+                self._token_records.pop(tok, None)
+                return False
+            if rec.mac is not None:
+                intent_cap = str(getattr(intent, "capability", "") or "").strip()
+                intent_tgt = str(getattr(intent, "target", "") or "")
+                intent_args = getattr(intent, "arguments", None) or {}
+                intent_args_hash = _canonical_args_sha256(intent_args)
+                if (
+                    intent_cap != rec.capability
+                    or intent_tgt != rec.target
+                    or intent_args_hash != rec.args_sha256
+                ):
+                    return False
+                parts = tok.split("_")
+                if len(parts) != 4 or parts[0] != "pwatk":
+                    return False
+                nonce = parts[2]
+                msg = (
+                    f"{rec.capability}\x00{rec.target}\x00{rec.args_sha256}\x00"
+                    f"{rec.expires_at_ns}\x00{nonce}"
+                ).encode("utf-8")
+                expected_mac = hmac.new(self._hmac_secret, msg, hashlib.sha256).hexdigest()
+                if not hmac.compare_digest(expected_mac, rec.mac):
+                    return False
+            if consume and rec.single_use:
+                self._token_records.pop(tok, None)
+            return True
 
     def _scan_text_violations(
         self,
@@ -414,9 +668,12 @@ class SecurityPolicyEngine:
         *,
         field_name: str,
     ) -> list[PolicyViolation]:
+        normalized = _normalize_scan_text(text)
+        if not normalized:
+            return []
         found: list[PolicyViolation] = []
         for raw_pat, rx in self._inj_patterns:
-            m = rx.search(text)
+            m = rx.search(normalized)
             if m is not None:
                 found.append(
                     PolicyViolation(
@@ -429,7 +686,7 @@ class SecurityPolicyEngine:
                 )
                 break
         for raw_pat, rx in self._cmd_patterns:
-            m = rx.search(text)
+            m = rx.search(normalized)
             if m is not None:
                 found.append(
                     PolicyViolation(
@@ -546,14 +803,32 @@ class SecurityPolicyEngine:
 
     def evaluate_intent(self, intent: Any) -> PolicyDecision:
         """Evaluate an :class:`ActionIntent` against all 5 code-enforced security rules."""
-        trust_level: TrustLevel = getattr(intent, "trust_level", "system")
-        side_effect: ActionSideEffect = getattr(intent, "side_effect", "read_only")
+        from .intent_factory import resolve_side_effect
+
+        raw_trust = getattr(intent, "trust_level", "model_inferred")
+        if isinstance(raw_trust, str) and raw_trust.strip().lower() in _VALID_TRUST_LEVELS:
+            trust_level: TrustLevel = cast(TrustLevel, raw_trust.strip().lower())
+        elif raw_trust is None:
+            trust_level = "model_inferred"
+        else:
+            trust_level = "untrusted_text"
+
+        raw_se = getattr(intent, "side_effect", "local_write")
+        raw_se_str = raw_se.strip().lower() if isinstance(raw_se, str) else "local_write"
+        capability: str = str(getattr(intent, "capability", "") or "")
         approval_token: str | None = getattr(intent, "approval_token", None)
         target: str = str(getattr(intent, "target", "") or "")
         arguments: dict[str, Any] = getattr(intent, "arguments", None) or {}
         context_texts: list[str] = list(getattr(intent, "context_texts", None) or [])
         structured_box = getattr(intent, "structured_box_norm", None)
         visual_box = getattr(intent, "visual_box_norm", None)
+
+        side_effect: ActionSideEffect = resolve_side_effect(
+            capability,
+            raw_se_str,
+            target=target,
+            arguments=arguments,
+        )
 
         violations: list[PolicyViolation] = []
         requires_approval = False
@@ -591,18 +866,22 @@ class SecurityPolicyEngine:
                     violations.append(v)
 
         # Rule 3: Credential & sensitive path jail
+        is_write_action = side_effect in ("local_write", "external_write") or _is_write_capability(
+            capability
+        )
         path_entries: list[tuple[str, str, str]] = []
         _collect_path_args(arguments, "arguments", path_entries)
         for raw_key, field_path, path_val in path_entries:
-            is_write = side_effect in ("local_write", "external_write") or (
-                raw_key in _WRITE_PATH_ARG_KEYS
-            )
+            is_write = is_write_action or (raw_key in _WRITE_PATH_ARG_KEYS)
             violations.extend(
                 self._check_path_violations(path_val, field_name=field_path, is_write=is_write)
             )
         if target:
+            target_is_write = is_write_action and (
+                _is_write_capability(capability) or _looks_like_path(target)
+            )
             violations.extend(
-                self._check_path_violations(target, field_name="target", is_write=False)
+                self._check_path_violations(target, field_name="target", is_write=target_is_write)
             )
 
         # Rule 4: Irreversible action approval gate
@@ -612,7 +891,11 @@ class SecurityPolicyEngine:
                 and trust_level == "verified_skill"
                 and side_effect in self.config.verified_skill_exempt_effects
             )
-            if not exempt_verified and not self._is_token_valid(approval_token, intent):
+            if not exempt_verified and not self._is_token_valid(
+                approval_token,
+                intent,
+                consume=not bool(violations),
+            ):
                 requires_approval = True
                 violations.append(
                     PolicyViolation(

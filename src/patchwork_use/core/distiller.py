@@ -117,7 +117,8 @@ def match_patch_ncc(
     var_roi = np.maximum(0.0, win_s2 - (win_s1 * win_s1) / float(th * tw))
     denom = np.sqrt(var_roi) * float(tpl_norm)
 
-    ncc = np.where(denom > 1e-6, num / denom, 0.0)
+    ncc = np.zeros_like(num, dtype=np.float64)
+    np.divide(num, denom, out=ncc, where=denom > 1e-6)
     best_flat = int(np.argmax(ncc))
     by, bx = divmod(best_flat, out_w)
     best_score = float(np.clip(ncc[by, bx], -1.0, 1.0))

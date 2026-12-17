@@ -1,6 +1,6 @@
 # Patchwork-Use Architecture & Protocol Specification
 
-This document describes the **`v0.1.3` Hourglass Computer-Use Runtime** — including the unified `ActionGateway` narrow waist, `CrossProcessLeaseStore`, the thin 8-verb `PatchworkRuntime` public SDK facade, the 5-layer heterogeneous multimodal pipeline, durable SQLite WAL `TaskEngine` with default closed-loop handlers (`bind_default_task_handlers`), provider-agnostic `CapabilityRouter`, `AdaptiveFrameRouter` + 3-channel `InterruptionController`, Verified Skill Compiler & 4-layer memory, the 4-state Arbitrator FSM, `gemini-4-live` WebSocket protocol notes, and the `patchwork.incident_bundle/v2` four-signal evidence schema. See [REVIEW-RETROSPECTIVE-v0.1.2.md](REVIEW-RETROSPECTIVE-v0.1.2.md) for an honest architectural audit of shipped vs. deferred pieces.
+This document describes the **`v0.1.4` Composable Middle-Layer Execution Runtime** — including the downstream Service Provider Interface (`patchwork_use.spi`, see [SPI.md](SPI.md)), the unified `ActionGateway` narrow waist with strict cross-process multi-resource leases (`CrossProcessLeaseStore` & `ActionIntent.resources`), explicit 4-state `execution_mode` (`simulated` / `executed` / `verified` / `blocked`), the thin 8-verb `PatchworkRuntime` public SDK facade, the 5-layer heterogeneous multimodal pipeline (with centered `Δz` transition memory in `GeminiEmbedding2Memory`), durable SQLite WAL `TaskEngine` with default closed-loop handlers (`bind_default_task_handlers`), provider-agnostic `CapabilityRouter`, `AdaptiveFrameRouter` + 3-channel `InterruptionController`, Verified Skill Compiler & 4-layer memory, the 4-state Arbitrator FSM, `gemini-4-live` WebSocket protocol notes, and the `patchwork.incident_bundle/v2` four-signal evidence schema. See [REVIEW-RETROSPECTIVE-v0.1.2.md](REVIEW-RETROSPECTIVE-v0.1.2.md) for an honest architectural audit of shipped vs. deferred pieces.
 
 ---
 
@@ -331,3 +331,18 @@ flowchart TB
    - Coordinates exclusive desktop actuation across concurrent stdio MCP clients (`Codex`, `Gemini CLI`, `Claude Code`) using lease TTLs and stale-PID detection so two coding agents can never fight over the same OS cursor, keyboard, or foreground window.
 3. **Thin 8-Verb Public Python SDK Facade (`PatchworkRuntime`)**:
    - Exposes a minimal, stable Python surface — `observe`, `inspect`, `execute`, `verify`, `run_skill`, `submit_task`, `resume_task`, and `cancel` — that composes `ActionGateway`, `TaskEngine`, `OutcomeVerifier`, `SkillRegistry`, and `CrossProcessLeaseStore` without requiring callers to wire internal subsystems manually.
+
+### `v0.1.4` Composable Middle-Layer & SPI Closure
+
+`v0.1.4` hardens Patchwork-Use into an extensible 3-layer runtime (`Upper AI Agents ↔ Patchwork-Use Middle Layer ↔ Downstream Actuators`) and resolves the multi-process lease and skill-wiring gaps surfaced in the `v0.1.3` review:
+
+1. **Formal SPI Layer (`patchwork_use.spi` — [SPI.md](SPI.md))**:
+   - Exposes `@capability(name, side_effect, resources, permissions)` with `.verify(...)` and `.reconcile(...)` decorators bound via `PatchworkRuntime.register(...)`, paired with `PatchworkRuntime.register_observer(...)` for read-only telemetry hooks.
+   - Adds declarative `PluginManifest` (`patchwork.plugin.json`) discovery (`load_plugin_manifest`, `discover_plugins`) and the 6-check `run_adapter_conformance(adapter)` verification suite (`name_nonempty`, `capabilities_and_skills_listed`, `idempotent_stop`, `dry_run_safe_execution`, `unknown_skill_error_propagation`, `gateway_block_honored`).
+2. **Strict Cross-Process Multi-Resource Leases (`ActionIntent.resources` & `CrossProcessLeaseStore`)**:
+   - Extends `CrossProcessLeaseStore` + `ActionGateway` from a single `desktop_input` lock to per-intent resource sets (`ActionIntent.resources`: e.g. `desktop_input`, `photoshop.instance.1`, `browser.context.1`), allowing disjoint resources to execute in parallel while serializing overlapping resources under SQLite WAL `BEGIN IMMEDIATE` locks.
+   - Automatically acquires and releases an ephemeral cross-process lease when `lease_id` is omitted, eliminating silent lock bypasses across concurrent MCP/CLI processes.
+3. **4-State `execution_mode` & Real Skill-to-Capability Wiring (`runtime/facade.py`, `core/gateway.py`)**:
+   - Replaces stubbed skill step execution with real capability/gateway dispatch and reports an explicit 4-state `execution_mode` (`simulated`, `executed`, `verified`, `blocked`) on outcomes, failing closed with `CAPABILITY_UNAVAILABLE` so coding agents can scaffold missing SPI bindings safely.
+4. **Centered `Δz` State-Transition Vector Memory (`live/embedding_memory.py`)**:
+   - `GeminiEmbedding2Memory` subtracts the running corpus mean and indexes state-transition deltas (`Δz = z_t - z_{t-1}`) alongside raw clip vectors, reducing embedding anisotropy and improving stuck-loop vs. real progress separation.

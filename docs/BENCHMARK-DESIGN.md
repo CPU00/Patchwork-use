@@ -1,9 +1,9 @@
 # `PatchworkBench v1`: Reproducible Benchmark Suite & Evaluation Harness Design
 
-> **Date**: 2026-12-17  
+> **Date**: 2026-12-17 (updated 2026-12-18)  
 > **Target Runtime**: `Patchwork-Use v0.1.2+` (Hourglass Architecture)  
-> **Status**: **PENDING EXECUTION / 待实测** — Specification & Evaluation Harness Design Only (**0 live benchmark runs executed yet**; all metrics and baseline targets below are pre-registered hypotheses/gates to be measured in v0.2.0).  
-> **Related**: [LANDSCAPE-AND-POSITIONING.md](LANDSCAPE-AND-POSITIONING.md) · [ARCHITECTURE.md](ARCHITECTURE.md) · [RFC-001-ACTUATION-FABRIC.md](RFC-001-ACTUATION-FABRIC.md)
+> **Status**: **Full Cloud-VLM / WAA / Track 4 Suite: `Pending Execution` / 待实测** — Full 30+4 cloud-VLM, `WindowsAgentArena (WAA-10)`, `ScreenSpot-Pro-100`, `Track 4`, and external baseline runs remain **`Pending Execution`** (pre-registered hypotheses/gates to be measured in `v0.2.0`). For the **executed local `v0.1.4` subset** (`DA-01/05/09`, `DC-01/03/04`, and full `OH-01..08` + `OH-C1..C4`), see [BENCHMARK-PILOT-v0.1.4.md](BENCHMARK-PILOT-v0.1.4.md) (and the Mini-RPG oracle ablation in [CASE-STUDY-GAME-ORACLE-LOOP.md](CASE-STUDY-GAME-ORACLE-LOOP.md)).  
+> **Related**: [BENCHMARK-PILOT-v0.1.4.md](BENCHMARK-PILOT-v0.1.4.md) · [CASE-STUDY-GAME-ORACLE-LOOP.md](CASE-STUDY-GAME-ORACLE-LOOP.md) · [LANDSCAPE-AND-POSITIONING.md](LANDSCAPE-AND-POSITIONING.md) · [ARCHITECTURE.md](ARCHITECTURE.md) · [RFC-001-ACTUATION-FABRIC.md](RFC-001-ACTUATION-FABRIC.md)
 
 ---
 

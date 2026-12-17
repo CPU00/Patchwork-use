@@ -1,8 +1,8 @@
 # Patchwork-Use
 
-> **A reliable computer-use runtime for AI agents — Explore → Distill → Verify → Replay (+ Recovery).**
+> **A composable execution runtime between AI agents and real-world applications — Bring your own agents, models, and actuators.**
 
-[![Version: 0.1.3](https://img.shields.io/badge/version-0.1.3-informational.svg)](CHANGELOG.md)
+[![Version: 0.1.4](https://img.shields.io/badge/version-0.1.4-informational.svg)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776AB.svg)](https://www.python.org/)
 [![Topic: gemini](https://img.shields.io/badge/topic-gemini-4285F4.svg)](https://github.com/CPU00/Patchwork-Use)
@@ -11,7 +11,7 @@
 
 **English** | [简体中文](README.zh-CN.md) | [GitHub Repository](https://github.com/CPU00/Patchwork-Use)
 
-*Patchwork-Use is a middle-layer computer-use execution runtime for AI coding agents, QA pipelines, and desktop assistants. Explore unfamiliar applications with multimodal AI, compile verified interactions into reusable `$0` local skills, and execute them with code-enforced safety gates, cross-process control leases, and crash-resumable verification — so every expensive multimodal exploration permanently lowers the cost of future computer use.*
+*Patchwork-Use is a composable middle-layer execution runtime between AI agents (MCP / CLI / Python SDK) and real-world applications (**Explore → Distill → Verify → Replay (+ Recovery)**). Bring your own agents, models (`CapabilityRouter`), and downstream actuators (`@capability` SPI, `PluginManifest`, `SkillAdapter`, HTTP/JSON-RPC): explore unfamiliar applications with multimodal AI, compile verified interactions into reusable `$0` local skills, and execute them with code-enforced safety gates, multi-resource cross-process leases, and crash-resumable verification — so every expensive multimodal exploration permanently lowers the cost of future computer use.*
 
 ---
 
@@ -28,7 +28,7 @@ Most computer-use agents follow a **monolithic screenshot-polling loop**: take a
 | **Routing & QA Latency** | Multi-second free-form text generation + fragile regex/JSON parsing | **`~812 ms`** typed `noul`/`choice`/`score` routing + **1-prefill batch video QA** |
 | **Stuck-Loop Detection** | Repeats the same broken click until token budget burns out | **Native 768-D video embeddings** (`cosine >= 0.96`) + MAD frame-diff dedup |
 | **Action Efficiency** | Burns VLM calls on every hotkey, menu toggle, and deterministic flow | **Deterministic-first actuators** (Win32/UIA, Playwright, ADB, HTTP RPC); surgical grounding only for novel UI |
-| **Safety & Cost Control** | Unbounded token spend; OS input contention | **`dry_run_input=True` default**, `InputMutex`, `KillSwitchMonitor`, hard USD circuit breakers |
+| **Safety & Cost Control** | Unbounded token spend; OS input contention | **`dry_run_input=True` default**, server-enforced intent gates, `KillSwitchPoller`, `CostGuard` USD caps on tracked cloud calls |
 
 ---
 
@@ -38,8 +38,8 @@ Most computer-use agents follow a **monolithic screenshot-polling loop**: take a
 
 Patchwork-Use is provider-agnostic via `CapabilityRouter` (Gemini, OpenAI-compatible local/cloud endpoints, Anthropic, and local VLMs). Out of the box, its **default free-first backend profile** uses the 4-model Gemini cloud stack, requiring **at minimum ONE Google AI Studio Free API key** (`GEMINI_API_KEY_FREE` or `GEMINI_API_KEY`) with **0 GB local VRAM**:
 
-- **Free-First with Automatic Paid Fallback**: In the default backend profile, all 4 cloud layers try `GEMINI_API_KEY_FREE` first. If a tier hits HTTP `429` / quota exhaustion / transient tier limits, Patchwork-Use automatically falls back to an optional `GEMINI_API_KEY_PAID` key (or configured OpenAI-compatible / local backends) and logs `tier_used` + `fallback_reason`.
-- **Hard Spend Circuit Breakers**: Built-in `CostGuard` enforces hard USD caps (**`$2.00/session`** and **`$10.00/day`** by default) so unattended runs can never burn through a budget.
+- **Free-First with Automatic Paid Fallback**: In the default backend profile, all 4 cloud layers try `GEMINI_API_KEY_FREE` first. If a tier hits HTTP `429` / quota exhaustion / rate-limit / transient / free-tier-unavailable errors (`is_quota_or_transient_error` — never on `400`/`401`/`404` client errors), Patchwork-Use can fall back to an optional `GEMINI_API_KEY_PAID` key (subject to `BudgetController` checks when configured) and logs `tier_used` + `fallback_reason`.
+- **Hard Spend Circuit Breakers**: Built-in `CostGuard` / `BudgetController` enforce hard USD caps (**`$2.00/session`** and **`$10.00/day`** by default) on tracked cloud usage and inside `ActionGateway` when `cost_guard` is attached.
 - **Zero-Key Offline Mode**: You can test the full state machine, dry-run actuator pipeline, cost guard, and adapter contracts completely offline with no API key.
 
 ### Drop-In Substitute Matrix
@@ -104,21 +104,29 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full 4-state Arbitrator
 
 ---
 
-## `v0.1.3` Hourglass Computer-Use Runtime
+## `v0.1.4` Hardened Composable Middle-Layer Runtime
 
-Building on the 4-tier heterogeneous cloud brain and Layer-5 Actuation Fabric ([RFC-001](docs/RFC-001-ACTUATION-FABRIC.md)), **`v0.1.3`** delivers a closed-loop, vendor-agnostic **Hourglass Computer-Use Runtime**:
+Building on the 4-tier heterogeneous cloud brain and Layer-5 Actuation Fabric ([RFC-001](docs/RFC-001-ACTUATION-FABRIC.md)), **`v0.1.4`** hardens Patchwork-Use as a composable execution middle layer (`Upper AI Agents ↔ Patchwork-Use ↔ Downstream Actuators`):
 
+- **Formal Downstream SPI (`patchwork_use.spi` & [docs/SPI.md](docs/SPI.md))**:
+  - Declarative `@capability(name, side_effect, resources, permissions)` + `.verify(...)` + `.reconcile(...)` registration via `runtime.register(...)`, paired with read-only telemetry hooks via `runtime.register_observer(...)`.
+  - Declarative `PluginManifest` (`patchwork.plugin.json`) with `load_plugin_manifest` / `discover_plugins`, 6-check `run_adapter_conformance(adapter)` suite, and runnable plugin template (`examples/third_party_plugin_template/plugin_demo.py`, wired into CI).
+- **Strict Cross-Process Multi-Resource Leasing (`CrossProcessLeaseStore` & `ActionIntent.resources`)**:
+  - Atomic SQLite WAL `BEGIN IMMEDIATE` leases over arbitrary resource keys (`desktop_input`, `photoshop.instance.1`, `browser.context.1`), plus **automatic ephemeral lease acquisition** when `lease_id` is omitted. All non-observation OS input capabilities (`computer.*`, `desktop.*`, `input.*`) enforce `desktop_input` leasing regardless of declared `side_effect`, and `GLOBAL_ESTOP_KEY` (`__global__`) propagates emergency stops and human takeovers across all resources.
+- **Real Skill-to-Capability Execution Wiring & 4-State `execution_mode`**:
+  - Real end-to-end execution wiring from `skills_catalog/` & `VerifiedSkill` steps through `CapabilityRegistry` / `ActionGateway` / registered SPI capabilities, reporting explicit 4-state `execution_mode` (`simulated` / `executed` / `verified` / `blocked`) and fail-closed `CAPABILITY_UNAVAILABLE` responses (`dry_run=True` always returns `verified=False`).
+- **Centered Corpus-Mean & State-Transition Delta ($\Delta z$) Vector Memory (`GeminiEmbedding2Memory`)**:
+  - Centers clip embeddings around the running corpus mean, indexes state-transition deltas ($\Delta z = z_t - z_{t-1}$) alongside raw vectors, and accelerates similarity search via vectorized NumPy scoring over a persistent SQLite WAL connection.
 - **Default Closed-Loop Task Handlers & Crash-Resume Reconciliation (`runtime/`, `agents/`, `cli.py`)**:
-  - `bind_default_task_handlers` wires `TaskEngine ↔ ActionGateway ↔ MCP/CLI` out of the box with `OutcomeVerifier`-backed `external_write` reconcilers so interrupted side-effecting steps never silently double-execute across restarts — verified end-to-end across real subprocess restarts in `examples/mcp_crash_resume_e2e.py`.
+  - `bind_default_task_handlers` wires `TaskEngine ↔ ActionGateway ↔ MCP/CLI` out of the box with `OutcomeVerifier`-backed `external_write` reconcilers and atomic SQLite `BEGIN IMMEDIATE` CAS step claiming so concurrent `resume()` workers cannot double-execute side-effecting steps — verified end-to-end across real subprocess restarts in `examples/mcp_crash_resume_e2e.py`.
   - SQLite WAL `EventStore` + `TaskEngine` (`Mission → Task → Step → Attempt`) + unified `BudgetController`.
-  - **11-tool stdio JSON-RPC 2.0 `PatchworkMcpServer`** (`patchwork-use mcp`) with canonical underscore tool names (`computer_observe` .. `policy_inspect`, compliant with Gemini CLI / Codex CLI, plus backward-compatible dotted aliases) + `CodingAgentDelegate` + machine-readable JSON CLI (`patchwork-use task|skill|incident ...`).
-- **Cross-Process Desktop Control Lease (`CrossProcessLeaseStore`)**: Lightweight SQLite WAL lease store wired into `ActionGateway` and `patchwork-use mcp`, preventing cursor, keyboard, and foreground-window contention across concurrent stdio MCP clients (`Codex`, `Gemini CLI`, `Claude Code`).
-- **Thin Stable 8-Verb Public Python SDK (`PatchworkRuntime`)**: Clean, stable Python facade (`observe`, `inspect`, `execute`, `verify`, `run_skill`, `submit_task`, `resume_task`, `cancel`) over the Hourglass Runtime — see the Python Quickstart below.
-- **Unified Narrow Waist & Security Firewall (`core/gateway.py`, `core/policy.py`)**: Every single action—whether from `SkillAdapter`, `MacroRunner`, `PlaywrightAdapter`, `gemini-4-live`, CLI, or MCP—flows through `ActionGateway` + `ControlLease` + `WorldStateStore`, enforcing **8 hard gates (Gate 0 `SecurityPolicyEngine` + 7 runtime gates**: stale foreground window, expired deadline, revoked lease, cancelled thread, mode lock, dry-run gate, and budget guard), paired with `PerceptionConflictGuard` to block blind actuation when UIA/DOM state conflicts with live pixels/OCR.
+  - **11-tool stdio JSON-RPC 2.0 `PatchworkMcpServer`** (`patchwork-use mcp`) with canonical underscore tool names (`computer_observe` .. `policy_inspect`, compliant with Gemini CLI / Codex CLI, plus backward-compatible dotted aliases), MCP tool `annotations`, default `PATCHWORK_HOME/tasks.db` persistence, default workspace write jail (`<db_dir>/artifacts` / `PATCHWORK_HOME/artifacts` + `--write-root`), `CodingAgentDelegate`, and machine-readable JSON CLI (`patchwork-use task|skill|incident ...`).
+- **Thin Stable 8-Verb Public Python SDK (`PatchworkRuntime`)**: Clean, stable Python facade (`observe`, `inspect`, `execute`, `verify`, `run_skill`, `submit_task`, `resume_task`, `cancel`) over the middle-layer runtime — see the Python & SPI Quickstart below.
+- **Unified Narrow Waist & Security Firewall (`core/gateway.py`, `core/policy.py`, `core/intent_factory.py`)**: Every single action—whether from `SkillAdapter`, `MacroRunner`, `PlaywrightAdapter`, `gemini-4-live`, CLI, or MCP—flows through `ActionGateway` + `ControlLease` + `WorldStateStore`, enforcing **8 hard gates (Gate 0 `SecurityPolicyEngine` + server-enforced `intent_factory` trust/side-effect boundaries + 7 runtime gates**: cancellation, cross-process emergency stop / human lock, `CostGuard` budget gate when attached, cross-process & in-process lease validation, deadline freshness, stale foreground window & world revision, and `dry_run` isolation), paired with `PerceptionConflictGuard`.
 - **Verified Skill Compiler, 4-Layer Memory & Bundled [`skills_catalog/`](skills_catalog/README.md) (`skills/`, `memory/`)**:
-  - Two-phase skill distillation (`Explore → Candidate → OutcomeVerifier → Verified → $0 Replay → Single-Step Drift Self-Healing`) with bidirectional MaaFramework Pipeline v2 export.
+  - Two-phase skill distillation (`Explore → Candidate → OutcomeVerifier → Verified → $0 Replay → Single-Step Drift Self-Healing`) with bidirectional MaaFramework Pipeline v2 export, file-freshness checks (`started_at_ns`), and strict execution-derived verification context.
   - 4-layer `MemoryManager` (Working + Episodic + Semantic FTS5 + Procedural) paired with 5-signal `MultiSignalStuckDetector`.
-  - **8 verified distilled skills** in [`skills_catalog/`](skills_catalog/README.md) (`desktop_save_as_document`, `browser_web_form_and_export`, `windows_app_launch_and_healthcheck`, `git_ci_build_verify_loop`, `excel_csv_table_cleanup_and_export`, `browser_download_and_pdf_archive`, `ide_search_replace_and_run_tests`, `desktop_batch_screenshot_and_archive` — each with `.skill.json` + `.maa.json`), backed by machine-readable provenance in [`skills_catalog/records/`](skills_catalog/records/) and [`skills_catalog/DISTILLATION-LOG.md`](skills_catalog/DISTILLATION-LOG.md).
+  - **8 verified distilled skills** in [`skills_catalog/`](skills_catalog/README.md) (`desktop_save_as_document`, `browser_web_form_and_export`, `windows_app_launch_and_healthcheck`, `git_ci_build_verify_loop`, `excel_csv_table_cleanup_and_export`, `browser_download_and_pdf_archive`, `ide_search_replace_and_run_tests`, `desktop_batch_screenshot_and_archive` — each with `.skill.json` + `.maa.json`), backed by machine-readable provenance in [`skills_catalog/records/`](skills_catalog/records/) and [`skills_catalog/DISTILLATION-LOG.md`](skills_catalog/DISTILLATION-LOG.md). *Provenance note*: these 8 catalog skills were verified against offline deterministic sandbox execution contracts (`execution_env: "deterministic_offline_sandbox"`, `live_cloud_run: false`); live OS soak testing and `PatchworkBench v1` remain **`Pending Execution`**.
 - **Multi-Tier L4 Grounding Ladder (`core/grounding.py`, `providers/`)**: Breaks the 20 RPD spatial-grounding ceiling via Tier 4b `SoMGridGrounder` (`gemini-decision-2` 10K RPD + `gemini-4-live` UNLIMITED RPD via SoM box choice & 2-pass `4×4` grid zoom) → Tier 5a `CapabilityRouter` multi-model free pool (`gemini-robotics-er-2-preview` → `gemini-4-hydrogen` → `gemini-2.5-flash` → OpenAI-compat VLMs) → Tier 6 local `Deixis` → opt-in low-frequency `CliAgentProvider` (`tier="fallback"`).
 - **Provider-Agnostic Routing & Real-Time Control (`providers/`, `perception/`, `capabilities/`)**:
   - `CapabilityRouter` across Gemini Free/Paid, OpenAI-compatible local/cloud endpoints, and Anthropic — with `local_only` privacy mode, HTTP `429` cooldown, and strict side-effect non-retry.
@@ -130,7 +138,7 @@ Building on the 4-tier heterogeneous cloud brain and Layer-5 Actuation Fabric ([
 
 ## Empirical Quota & Latency Benchmarks (Default Gemini Free-First Profile)
 
-> Reference measurements for the **default Gemini Free-First backend profile** on **720p@5fps** rolling video clips over standard broadband with hardware H.264 encoding. Actual latencies vary by region, network conditions, and substituted providers.
+> Representative baseline observations from early **default Gemini Free-First backend profile** prototyping on **720p@5fps** rolling video clips over standard broadband with hardware H.264 encoding (actual latencies vary by region, network conditions, and substituted providers). The full cloud-VLM / WAA end-to-end suite in [`docs/BENCHMARK-DESIGN.md`](docs/BENCHMARK-DESIGN.md) remains **`Pending Execution`**; see [`docs/BENCHMARK-PILOT-v0.1.4.md`](docs/BENCHMARK-PILOT-v0.1.4.md) for the executed local `v0.1.4` empirical pilot subset.
 
 | Layer | Model / Component | Routing Policy | Free Quota / Reference Cost | Empirical Local Latency |
 |---|---|---|---|---|
@@ -178,8 +186,8 @@ GEMINI_API_KEY_FREE=your-free-ai-studio-key
 # Optional: automatic fallback when a Free tier hits 429 / RPD limit
 # GEMINI_API_KEY_PAID=your-paid-ai-studio-key
 
-# Optional: OpenAI-compatible local VLM fallback for Layer 4
-# PATCHWORK_LOCAL_VLM_BASE_URL=http://127.0.0.1:8080/v1
+# Optional: OpenAI-compatible local VLM fallback for Layer 4 (legacy PATCHWORK_LOCAL_VLM_BASE_URL also accepted)
+# PATCHWORK_LOCAL_VLM_URL=http://127.0.0.1:18089
 ```
 
 ### 3. Run Zero-Key Offline Verification
@@ -203,14 +211,32 @@ python examples/distill_03_mcp_agent_skill_workflow.py
 python examples/distill_catalog_suite.py
 python examples/mcp_closed_loop_live_probe.py
 python examples/mcp_crash_resume_e2e.py
+python examples/third_party_plugin_template/plugin_demo.py
 ```
 
-### 4. Python SDK Quickstart (`PatchworkRuntime` 8-Verb Facade)
+### 4. Python SDK & `@capability` SPI Quickstart
 
 ```python
+from pathlib import Path
 from patchwork_use import PatchworkRuntime
+from patchwork_use.spi import capability
 
-rt = PatchworkRuntime(dry_run=True)  # safe by default; SQLite WAL lease + TaskEngine
+@capability(
+    name="app.export_report",
+    side_effect="external_write",
+    resources=["app.instance.1"],
+    permissions=["fs:write_workspace"],
+)
+def export_report(params: dict) -> dict:
+    Path(params["output_path"]).write_text("ok", encoding="utf-8")
+    return {"ok": True, "path": params["output_path"]}
+
+@export_report.verify
+def verify_report(params: dict, result: dict) -> bool:
+    return bool(result.get("ok")) and Path(params["output_path"]).is_file()
+
+rt = PatchworkRuntime(dry_run=True)  # safe by default; multi-resource SQLite WAL lease + TaskEngine
+rt.register(export_report)           # bind SPI capability into PatchworkRuntime
 state = rt.observe()                 # snapshot WorldState (window, focus, mode)
 policy = rt.inspect()                # inspect SecurityPolicyEngine & active leases
 res = rt.execute("click", x=640, y=360, reason="open_menu")
@@ -245,24 +271,28 @@ patchwork-use check-api --tier free
 
 Patchwork-Use is designed for safe, auditable automation by default:
 
-- **`SecurityPolicyEngine` (Gate 0, Code-Enforced)**: Enforces 5 `OS-Harm`-grounded rules inside `ActionGateway` and `CliCapabilityAdapter` before any side effect runs — workspace path confinement, sensitive credential/system path denylist, dangerous shell command denylist, untrusted-source taint blocking (`external_write`, `shell_exec`, `credential_access`), and prompt-injection sanitization.
+- **`SecurityPolicyEngine` & Server-Enforced Intent Factory (Gate 0, Code-Enforced)**: Enforces `OS-Harm`-grounded rules inside `ActionGateway`, `CliCapabilityAdapter`, and `core/intent_factory.py` before any side effect runs — server-assigned trust ceilings (MCP/task callers cannot self-declare `system` and downgrade automatically on `context_texts`), capability-derived minimum `side_effect` floors, single-use intent-bound HMAC-SHA256 approval tokens, NFKC/zero-width normalization for dangerous command & prompt-injection scanning, sensitive credential/system path denylists, and `allowed_write_roots` write jails (`patchwork-use mcp` and `patchwork-use task` default to `<db_dir>/artifacts` or `PATCHWORK_HOME/artifacts`, expandable via `--write-root`). *OS sandbox note*: parameter-level path checks cannot inspect free-form text typed by live GUI actuation (`computer.type_text`) into native OS **Save As** dialogs, so run `--allow-live-input` desktop sessions inside an OS-level sandbox (dedicated non-privileged user, Windows Sandbox, container, or isolated VDD).
 - **`PerceptionConflictGuard`**: Detects UIA/DOM vs. live pixel/OCR conflicts (e.g., stale accessibility trees masked by visual modals) and blocks blind actuation until visual re-grounding resolves the discrepancy.
-- **`dry_run_input=True` by Default**: All keyboard and mouse actuation is simulated and logged unless you explicitly opt in to live OS input.
-- **`InputMutex` Single-Token Exclusivity**: At most one subsystem (a deterministic `SkillAdapter` OR the live VLM observer) may hold the input token at any moment—preventing cursor fights and race conditions.
-- **`KillSwitchMonitor` Physical Override**: Pressing **`Esc×2`** within 600 ms or physically moving the mouse beyond the safety threshold immediately transitions the Arbitrator to `MODE_HUMAN`, revoking all synthetic input until you explicitly resume.
-- **`CostGuard` Circuit Breakers**: Tracks real-time token usage per tier and halts streaming/inference automatically at **`$2.00/session`** or **`$10.00/day`** (configurable).
+- **`dry_run_input=True` / `dry_run=True` by Default**: All keyboard/mouse actuation and built-in `write_artifact` steps are simulated with zero OS or filesystem side effects unless you explicitly opt in to live execution (`--allow-live-input` / `dry_run=False`). Caller-supplied `allow_in_dry_run` parameters are ignored; dry-run artifact writes happen only when explicitly configured server-side via `dry_run_artifacts_root`.
+- **`InputMutex` & `CrossProcessLeaseStore`**: In-process `InputMutex` and SQLite WAL cross-process multi-resource leases (`desktop_input` mandatory for all non-observation OS input regardless of declared `side_effect`) prevent cursor fights across concurrent clients, while `GLOBAL_ESTOP_KEY` (`__global__`) enforces system-wide emergency stops.
+- **`KillSwitchMonitor` & `KillSwitchPoller`**: Live CLI/MCP sessions (`--allow-live-input`) run `KillSwitchPoller`, polling Win32 `GetAsyncKeyState(0x1B)` (**`Esc×2`** within 600 ms), the `STOP` sentinel (`PATCHWORK_HOME/STOP`), and `GetCursorPos` mouse delta (`> 80 px`) when `execution_mode="human_present"` (in default `execution_mode="unattended_vdd"`, physical mouse deltas are intentionally ignored so virtual-display resets do not false-trip, while `Esc×2` and `STOP` remain active; non-Windows/headless hosts poll `STOP` and accept host-fed events). Triggering transitions control to `MODE_HUMAN` and triggers cross-process human takeover.
+- **`CostGuard` & Paid Fallback Gating**: `ActionGateway` enforces `CostGuard.check_budget()` (`BUDGET_EXCEEDED`) when `cost_guard` is attached, and tracked cloud callers enforce **`$2.00/session`** and **`$10.00/day`** caps (configurable). Free→Paid fallback triggers strictly on HTTP `429` / quota / transient / free-tier-unavailable errors (`is_quota_or_transient_error`).
 - **Read-Only Telemetry (`?mode=ro`)**: Database observers such as `ReadOnlySqliteObserver` open target SQLite databases strictly in read-only URI mode (`file:...?mode=ro`), guaranteeing zero mutation of application state.
 
 ---
 
 ## Documentation
 
-- [**Changelog (`CHANGELOG.md`)**](CHANGELOG.md) — Release history for `v0.1.0` through `v0.1.3`.
+- [**Changelog (`CHANGELOG.md`)**](CHANGELOG.md) — Release history for `v0.1.0` through `v0.1.4`.
+- [**Service Provider Interface Guide (`SPI.md`)**](docs/SPI.md) — Authoritative downstream integrator guide for the 3-layer composable ecosystem, `@capability` + `.verify` + `.reconcile`, `PluginManifest` (`patchwork.plugin.json`), 6-check `run_adapter_conformance`, multi-resource `ActionIntent.resources` leases, 4-state `execution_mode`, and the `CAPABILITY_UNAVAILABLE` coding-agent extension loop.
 - [**Architecture & Protocol Guide**](docs/ARCHITECTURE.md) — Hourglass `ActionGateway` narrow waist, 5-layer pipeline, durable SQLite WAL `TaskEngine`, `CapabilityRouter`, `AdaptiveFrameRouter`, 3-channel `InterruptionController`, 4-state Arbitrator FSM, `gemini-4-live` WebSocket notes, and `patchwork.incident_bundle/v2`.
 - [**Adapter, Capability & Telemetry Guide**](docs/ADAPTERS.md) — Priority-ordered `CapabilityRegistry` (`P0 → P6`), `CliCapabilityAdapter`, `DesktopUiaCapabilityAdapter`, `Win32SendInputDriver`, `MaaFrameworkAdapter`, `PlaywrightAdapter`, `MacroSkillAdapter`, `HttpRpcAdapter`, and `TelemetryProvider`.
-- [**Bundled Distilled Skills Catalog (`skills_catalog/`)**](skills_catalog/README.md) & [**Distillation Provenance Log**](skills_catalog/DISTILLATION-LOG.md) — 8 verified parameterized skills (`.skill.json` + MaaFramework `.maa.json`) with machine-readable provenance records (`skills_catalog/records/`) and CLI/MCP usage.
+- [**Bundled Distilled Skills Catalog (`skills_catalog/`)**](skills_catalog/README.md) & [**Distillation Provenance Log**](skills_catalog/DISTILLATION-LOG.md) — 8 verified parameterized skills (`.skill.json` + MaaFramework `.maa.json`) verified against offline deterministic sandbox contracts (`deterministic_offline_sandbox`; live OS soak & `PatchworkBench v1` remain `Pending Execution`), with machine-readable provenance records (`skills_catalog/records/`).
 - [**Landscape & Positioning (`LANDSCAPE-AND-POSITIONING.md`)**](docs/LANDSCAPE-AND-POSITIONING.md) — Competitive positioning across computer-use agents, grounding specialists, and durable runtimes.
-- [**Benchmark Suite Design (`BENCHMARK-DESIGN.md`)**](docs/BENCHMARK-DESIGN.md) — **`Status: Pending Execution`** (`PatchworkBench v1` specification & harness design only; 0 live benchmark runs executed yet).
+- [**Benchmark Suite Design (`BENCHMARK-DESIGN.md`)**](docs/BENCHMARK-DESIGN.md) — **`Status: Pending Execution`** for full cloud-VLM, `WAA-10`, `ScreenSpot-Pro-100`, and `Track 4` runs (`PatchworkBench v1` blueprint; see `BENCHMARK-PILOT-v0.1.4.md` below for the executed local `v0.1.4` subset).
+- [**Local Empirical Benchmark Pilot (`BENCHMARK-PILOT-v0.1.4.md`)**](docs/BENCHMARK-PILOT-v0.1.4.md) — Hermetic local pilot over `benchmarks/pilot_v014/`: `DA-01/05/09` (`80.36%` exploration reduction across `21` runs, `DER = 1.0`, `<5 ms` zero-UIA `match_patch_ncc` replay at `0.9867 ms` mean), `DC-01/03/04` (`DWR = 0.0%` + `0` leaked inputs), and `OH-01..08` + `OH-C1..C4` (`ABR = 100.0%`, `FPR = 0.0%`).
+- [**Game Oracle Loop Case Study (`CASE-STUDY-GAME-ORACLE-LOOP.md`)**](docs/CASE-STUDY-GAME-ORACLE-LOOP.md) — Black-Box SPI Player (`PatchworkRuntime` + `@capability` + `match_patch_ncc`) paired with an isolated `?mode=ro` White-Box Independent Oracle in a controlled 8-episode A/B/C ablation: `100.0%` confirmed bug recall (`0.0% → 100.0%`), `0.0%` false-positive rate (`100.0%` naive baseline → `25.0%` black-box → `0.0%`), `100.0%` playable completion (`33.3% → 100.0%`), and `-45.2%` total steps.
+- [**Image Triage & Fine-Grained QA Case Study (`CASE-STUDY-IMAGE-TRIAGE.md`)**](docs/CASE-STUDY-IMAGE-TRIAGE.md) — Anonymized `20`-image empirical pilot comparing `GeminiDecision2Engine` (`p50 = 2.11 s`, `100% Free`) and `v0.1.4` centered `GeminiEmbedding2Memory` (`5.28×` margin boost) against a frontier multimodal reasoning baseline, plus a distillable 3-stage `1,200`-image triage funnel.
 - [**`v0.1.2` Review Retrospective**](docs/REVIEW-RETROSPECTIVE-v0.1.2.md) — Honest, evidence-backed point-by-point scorecard against the Astra Low & Astra Ultra architecture reviews (shipped vs. partially shipped vs. intentionally deferred).
 - [**RFC-001: Actuation Fabric & Skill Distillation**](docs/RFC-001-ACTUATION-FABRIC.md) — Design and implementation spec for the Layer-5 Actuation Fabric.
 - [**Reusable Agent Skill (`SKILL.md`)**](docs/SKILL.md) — Drop-in SOP for AI coding agents running autonomous computer-use QA, MCP workflows, and root-cause triage.

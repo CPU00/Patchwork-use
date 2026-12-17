@@ -12,6 +12,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   verify:
     name: ${{ matrix.os }} / Python ${{ matrix.python-version }}
@@ -52,3 +55,6 @@ jobs:
 
       - name: Run MCP crash-resume reconciliation E2E
         run: python -B -X utf8 examples/mcp_crash_resume_e2e.py
+
+      - name: Run third-party SPI plugin conformance demo
+        run: python -B -X utf8 examples/third_party_plugin_template/plugin_demo.py

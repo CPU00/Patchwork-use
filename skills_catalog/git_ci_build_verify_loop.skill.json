@@ -31,9 +31,7 @@
   "preconditions": [
     {
       "kind": "process_exit_zero",
-      "params": {
-        "exit_code": 0
-      }
+      "params": {}
     }
   ],
   "steps": [
@@ -162,9 +160,7 @@
   "postconditions": [
     {
       "kind": "process_exit_zero",
-      "params": {
-        "exit_code": 0
-      }
+      "params": {}
     },
     {
       "kind": "window_title_contains",

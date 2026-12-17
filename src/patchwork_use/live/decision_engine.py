@@ -28,6 +28,7 @@ from ..core.config import (
     normalize_proxy_env,
     resolve_api_key,
 )
+from ..core.grounding import is_quota_or_transient_error
 from .video_recorder import TimeSlicePacket
 
 _USAGE_LOCK = threading.Lock()
@@ -372,6 +373,7 @@ class GeminiDecision2Engine:
         default_proxy: str | None = None,
         screen_states: dict[str, str] | None = None,
         activity_states: dict[str, str] | None = None,
+        budget_controller: Any | None = None,
     ) -> None:
         self.env_file = env_file
         self.usage_path = Path(usage_path) if usage_path is not None else default_usage_path()
@@ -384,6 +386,7 @@ class GeminiDecision2Engine:
         self._default_proxy = default_proxy
         self._screen_states = dict(screen_states) if screen_states is not None else None
         self._activity_states = dict(activity_states) if activity_states is not None else None
+        self.budget_controller: Any | None = budget_controller
         self._clients: dict[KeyTier, Any] = {}
         self._client_lock = threading.Lock()
 
@@ -438,6 +441,36 @@ class GeminiDecision2Engine:
             return resp, "free", "", latency_ms
         except Exception as free_exc:
             fallback_reason = f"{type(free_exc).__name__}: {str(free_exc)[:200]}"
+            if not is_quota_or_transient_error(free_exc):
+                latency_ms = (time.perf_counter() - t0) * 1000.0
+                record_v2_api_usage(
+                    self.usage_path,
+                    model=self.model,
+                    tier_used="free",
+                    fallback_reason="",
+                    ok=False,
+                    latency_ms=latency_ms,
+                    meta=meta,
+                )
+                raise
+
+        if self.budget_controller is not None:
+            auth = self.budget_controller.authorize_call(
+                self.model,
+                preferred_tier="paid",
+            )
+            if not auth.allowed:
+                latency_ms = (time.perf_counter() - t0) * 1000.0
+                record_v2_api_usage(
+                    self.usage_path,
+                    model=self.model,
+                    tier_used="paid",
+                    fallback_reason=f"{fallback_reason} | budget_denied={auth.reason}",
+                    ok=False,
+                    latency_ms=latency_ms,
+                    meta=meta,
+                )
+                raise RuntimeError(f"Budget denied paid fallback for {self.model}: {auth.reason}")
 
         t1 = time.perf_counter()
         try:
@@ -527,7 +560,7 @@ class GeminiDecision2Engine:
         except Exception as exc:
             return {
                 "ok": False,
-                "tier_used": "paid",
+                "tier_used": "paid" if is_quota_or_transient_error(exc) else "free",
                 "fallback_reason": "",
                 "latency_ms": 0.0,
                 "screen_state": "other",
@@ -683,7 +716,7 @@ class GeminiDecision2Engine:
                 segment_id=packet.segment_id,
                 stage_id=packet.stage_id,
                 clip_path=str(clip_path),
-                tier_used="paid",
+                tier_used="paid" if is_quota_or_transient_error(exc) else "free",
                 fallback_reason="",
                 latency_ms=0.0,
                 answers={},
@@ -701,6 +734,7 @@ __all__ = [
     "GeminiDecision2Engine",
     "VideoAuditReport",
     "default_usage_path",
+    "is_quota_or_transient_error",
     "normalize_proxy_env",
     "record_v2_api_usage",
 ]

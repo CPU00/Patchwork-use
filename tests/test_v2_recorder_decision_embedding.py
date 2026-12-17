@@ -215,12 +215,17 @@ def test_normalize_proxy_env_explicit(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HTTPS_PROXY", "1")
     monkeypatch.setenv("HTTP_PROXY", "")
     monkeypatch.setenv("ALL_PROXY", "socks5://bad:1080")
+    monkeypatch.delenv("NO_PROXY", raising=False)
     res = normalize_proxy_env("http://127.0.0.1:18888")
     assert res["HTTPS_PROXY"] == "http://127.0.0.1:18888"
     assert res["HTTP_PROXY"] == "http://127.0.0.1:18888"
     assert res["ALL_PROXY"] == ""
     assert res["NO_PROXY"] == "127.0.0.1,localhost"
     assert os.environ["HTTPS_PROXY"] == "http://127.0.0.1:18888"
+
+    monkeypatch.setenv("NO_PROXY", "10.0.0.0/8,corp.internal")
+    res_corp = normalize_proxy_env("http://127.0.0.1:18888")
+    assert res_corp["NO_PROXY"] == "10.0.0.0/8,corp.internal,127.0.0.1,localhost"
 
 
 def test_record_v2_api_usage_accumulates(tmp_path: Path) -> None:

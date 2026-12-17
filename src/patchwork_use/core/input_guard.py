@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+import ctypes
 from dataclasses import dataclass, field
+import inspect
+import logging
 import math
 from pathlib import Path
+import sys
 import threading
 import time
 from typing import TYPE_CHECKING, Any, Literal
@@ -494,6 +498,208 @@ class UnattendedGuard:
         self.kill_switch.reset()
 
 
+_LOGGER = logging.getLogger(__name__)
+VK_ESCAPE: int = 0x1B
+
+
+class _Win32Point(ctypes.Structure):
+    _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+
+
+def _default_win32_esc_down() -> bool:
+    if sys.platform != "win32":
+        return False
+    windll = getattr(ctypes, "windll", None)
+    user32 = getattr(windll, "user32", None) if windll is not None else None
+    if user32 is None:
+        return False
+    try:
+        return bool(int(user32.GetAsyncKeyState(VK_ESCAPE)) & 0x8000)
+    except (AttributeError, OSError, TypeError, ValueError):
+        return False
+
+
+def _default_win32_cursor_pos() -> tuple[float, float] | None:
+    if sys.platform != "win32":
+        return None
+    windll = getattr(ctypes, "windll", None)
+    user32 = getattr(windll, "user32", None) if windll is not None else None
+    if user32 is None:
+        return None
+    pt = _Win32Point()
+    try:
+        if user32.GetCursorPos(ctypes.byref(pt)):
+            return (float(pt.x), float(pt.y))
+    except (AttributeError, OSError, TypeError, ValueError):
+        return None
+    return None
+
+
+def _invoke_trigger_callback(cb: Callable[..., Any], reason: str) -> None:
+    try:
+        sig = inspect.signature(cb)
+        params = list(sig.parameters.values())
+        accepts_arg = any(
+            p.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+            for p in params
+        )
+    except (TypeError, ValueError):
+        accepts_arg = True
+    try:
+        if accepts_arg:
+            cb(reason)
+        else:
+            cb()
+    except Exception:  # noqa: BLE001
+        _LOGGER.exception("KillSwitchPoller callback failed")
+
+
+class KillSwitchPoller:
+    """Background daemon thread polling OS Esc x2, cursor overrides, and STOP sentinel.
+
+    On ``win32``, polls ``GetAsyncKeyState(0x1B)`` with rising-edge detection and
+    ``GetCursorPos`` at ``poll_interval_s`` (default ``0.03`` s), feeding
+    :class:`KillSwitchMonitor` and :class:`UnattendedGuard`. On non-Windows or
+    headless environments, acts as a clean no-op key/mouse reader while still
+    monitoring ``UnattendedGuard.check_stop_sentinel()``.
+    """
+
+    def __init__(
+        self,
+        *,
+        guard: UnattendedGuard | None = None,
+        kill_switch: KillSwitchMonitor | None = None,
+        execution_mode: ExecutionMode | None = None,
+        on_trigger: Callable[..., Any] | Sequence[Callable[..., Any]] | None = None,
+        poll_interval_s: float = 0.03,
+        esc_reader: Callable[[], bool] | None = None,
+        cursor_reader: Callable[[], tuple[float, float] | None] | None = None,
+    ) -> None:
+        if guard is not None:
+            self.guard = guard
+        elif kill_switch is not None:
+            self.guard = UnattendedGuard(
+                execution_mode=execution_mode if execution_mode is not None else "unattended_vdd",
+                kill_switch=kill_switch,
+            )
+        else:
+            self.guard = UnattendedGuard(
+                execution_mode=execution_mode if execution_mode is not None else "unattended_vdd",
+            )
+        if execution_mode is not None:
+            self.guard.execution_mode = execution_mode
+        self.kill_switch: KillSwitchMonitor = self.guard.kill_switch
+        self.poll_interval_s: float = max(0.005, float(poll_interval_s))
+        self._esc_reader: Callable[[], bool] = (
+            esc_reader if esc_reader is not None else _default_win32_esc_down
+        )
+        self._cursor_reader: Callable[[], tuple[float, float] | None] = (
+            cursor_reader if cursor_reader is not None else _default_win32_cursor_pos
+        )
+        self._callbacks: list[Callable[..., Any]] = []
+        if on_trigger is not None:
+            if callable(on_trigger):
+                self._callbacks.append(on_trigger)
+            else:
+                self._callbacks.extend(cb for cb in on_trigger if callable(cb))
+        self._lock = threading.RLock()
+        self._stop_event = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._prev_esc_down: bool = False
+        self._fired: bool = False
+
+    def add_callback(self, callback: Callable[..., Any]) -> None:
+        """Register an ``on_trigger`` callback invoked immediately upon kill-switch trip."""
+        if not callable(callback):
+            return
+        with self._lock:
+            self._callbacks.append(callback)
+
+    @property
+    def is_running(self) -> bool:
+        """Return ``True`` while the background poller thread is alive."""
+        with self._lock:
+            return self._thread is not None and self._thread.is_alive()
+
+    def reset(self) -> None:
+        """Reset trigger latch, Esc edge state, and underlying guard state."""
+        with self._lock:
+            self._fired = False
+            self._prev_esc_down = False
+            self.guard.reset()
+
+    def poll_once(self) -> bool:
+        """Execute a single synchronous poll tick; returns ``True`` if triggered."""
+        self.guard.check_stop_sentinel()
+
+        try:
+            esc_down = bool(self._esc_reader())
+        except Exception:  # noqa: BLE001
+            esc_down = False
+        if esc_down and not self._prev_esc_down:
+            self.guard.on_key_esc()
+        self._prev_esc_down = esc_down
+
+        if self.guard.execution_mode == "human_present":
+            try:
+                pos = self._cursor_reader()
+            except Exception:  # noqa: BLE001
+                pos = None
+            if pos is not None and len(pos) >= 2:
+                self.guard.on_physical_mouse(float(pos[0]), float(pos[1]))
+
+        callbacks_to_run: list[Callable[..., Any]] = []
+        reason = ""
+        with self._lock:
+            triggered = self.guard.triggered
+            if triggered and not self._fired:
+                self._fired = True
+                reason = self.guard.trigger_reason or "KILL_SWITCH"
+                callbacks_to_run = list(self._callbacks)
+
+        for cb in callbacks_to_run:
+            _invoke_trigger_callback(cb, reason)
+        return self.guard.triggered
+
+    def _run_loop(self) -> None:
+        while not self._stop_event.is_set():
+            self.poll_once()
+            if self._stop_event.wait(self.poll_interval_s):
+                break
+
+    def start(self) -> None:
+        """Start the background daemon polling thread (idempotent)."""
+        with self._lock:
+            if self._thread is not None and self._thread.is_alive():
+                return
+            self._stop_event.clear()
+            thread = threading.Thread(
+                target=self._run_loop,
+                name="patchwork-kill-switch-poller",
+                daemon=True,
+            )
+            self._thread = thread
+            thread.start()
+
+    def stop(self, timeout_s: float = 1.0) -> None:
+        """Signal the background polling thread to exit and wait up to ``timeout_s``."""
+        with self._lock:
+            thread = self._thread
+            self._stop_event.set()
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=max(0.0, float(timeout_s)))
+        with self._lock:
+            if self._thread is thread:
+                self._thread = None
+
+    def __enter__(self) -> KillSwitchPoller:
+        self.start()
+        return self
+
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
+        self.stop()
+
+
 __all__ = [
     "AdapterInputBackend",
     "DryRunInputBackend",
@@ -503,6 +709,7 @@ __all__ = [
     "InputOwner",
     "InputPermissionError",
     "KillSwitchMonitor",
+    "KillSwitchPoller",
     "UnattendedGuard",
     "VK_NAME_TO_CODE",
     "resolve_vk_code",

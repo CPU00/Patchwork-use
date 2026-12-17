@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-__version__ = "0.1.3"
+__version__ = "0.1.4"
 
 from .core import (
     ERR_PERCEPTION_FUSION_CONFLICT,
@@ -300,6 +300,21 @@ from .capabilities import (
     UiaProviderProtocol,
     tier_label,
 )
+from .spi import (
+    AdapterConformanceReport,
+    CapabilityCallable,
+    CapabilityContext,
+    CapabilitySpec,
+    ConformanceCheck,
+    ObserverHook,
+    PluginManifest,
+    capability,
+    discover_plugins,
+    invoke_capability_handler,
+    invoke_capability_verifier,
+    load_plugin_manifest,
+    run_adapter_conformance,
+)
 
 __all__ = [
     "__version__",
@@ -587,4 +602,18 @@ __all__ = [
     "TIER_P6_RAW_INPUT",
     "UiaProviderProtocol",
     "tier_label",
+    # spi
+    "AdapterConformanceReport",
+    "CapabilityCallable",
+    "CapabilityContext",
+    "CapabilitySpec",
+    "ConformanceCheck",
+    "ObserverHook",
+    "PluginManifest",
+    "capability",
+    "discover_plugins",
+    "invoke_capability_handler",
+    "invoke_capability_verifier",
+    "load_plugin_manifest",
+    "run_adapter_conformance",
 ]

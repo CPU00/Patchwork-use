@@ -1,0 +1,27 @@
+{
+  "name": "acme-notes-plugin",
+  "version": "0.1.0",
+  "description": "Reference third-party Patchwork-Use plugin demonstrating @capability, .verify, .reconcile, ObserverHook, PluginManifest, and AdapterConformance.",
+  "capabilities": [
+    "key_chord",
+    "type_text",
+    "click",
+    "notes.save_markdown"
+  ],
+  "observations": [
+    "notes.buffer_stats"
+  ],
+  "resources": [
+    "desktop_input",
+    "notes.workspace.1"
+  ],
+  "permissions": [
+    "local_write"
+  ],
+  "supports": [
+    "windows",
+    "linux",
+    "macos"
+  ],
+  "entry_point": "plugin_demo:main"
+}

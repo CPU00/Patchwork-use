@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import dataclass, field
 import json
+import logging
 from pathlib import Path
+import re
 import sys
 import tempfile
 import time
@@ -13,16 +16,24 @@ import uuid
 
 from ..adapters.base import SkillAdapter
 from ..adapters.win32_desktop import Win32DesktopAdapter
-from ..core.gateway import ActionGateway, ActionIntent, PRIORITY_HUMAN
-from ..core.policy import ActionSideEffect, TrustLevel
+from ..capabilities.registry import CapabilityRegistry
+from ..core.config import default_work_home
+from ..core.gateway import ActionGateway
+from ..core.intent_factory import VALID_SIDE_EFFECTS, VALID_TRUST_LEVELS, build_authorized_intent
+from ..core.policy import TrustLevel
 from ..core.protocol import ActionSpec, RepairVerdict
 from ..core.repair_bridge import RepairBridge
 from ..runtime.cross_process_lease import CrossProcessLeaseStore
 from ..runtime.default_handlers import bind_default_task_handlers
+from ..runtime.facade import execute_catalog_skill, invoke_skill_provider_compat
 from ..runtime.task_engine import SideEffectKind, StepSpec, TaskEngine, TaskSpec, TaskStatus
-from ..skills.compiler import SkillExecutor, SkillRegistry
-from ..skills.schema import ResolverSpec, SkillStep, VerifiedSkill
+from ..skills.compiler import SkillRegistry
+from ..skills.schema import VerifiedSkill
+from ..skills.verifier import OutcomeVerifier
 from .delegation import CodingAgentDelegate
+
+_LOGGER = logging.getLogger(__name__)
+_SAFE_ERROR_CODE_RE = re.compile(r"^[A-Z][A-Z0-9_]*(?::[A-Za-z0-9_.-]+)?$")
 
 MCP_PROTOCOL_VERSION = "2024-11-05"
 SUPPORTED_MCP_PROTOCOL_VERSIONS: tuple[str, ...] = (
@@ -35,7 +46,7 @@ SUPPORTED_MCP_PROTOCOL_VERSIONS: tuple[str, ...] = (
 try:
     from .. import __version__ as _PKG_VERSION
 except Exception:  # noqa: BLE001
-    _PKG_VERSION = "0.1.3"
+    _PKG_VERSION = "0.1.4"
 
 SERVER_VERSION: str = str(_PKG_VERSION)
 
@@ -71,10 +82,15 @@ class _DefaultCatalogSkillProvider:
         registry_dir: Path,
         adapter: SkillAdapter,
         gateway: ActionGateway,
+        capability_registry: CapabilityRegistry | None = None,
     ) -> None:
         self.catalog_dir = catalog_dir
         self.adapter = adapter
         self.gateway = gateway
+        self.capability_registry: CapabilityRegistry = (
+            capability_registry if capability_registry is not None else CapabilityRegistry()
+        )
+        self.verifier = OutcomeVerifier()
         self.registry = SkillRegistry(registry_dir)
         self.registry.load_catalog_dir(catalog_dir)
 
@@ -125,107 +141,39 @@ class _DefaultCatalogSkillProvider:
                 )
         return items
 
-    def run_skill(self, skill_id: str, params: dict[str, Any]) -> dict[str, Any]:
+    def run_skill(
+        self,
+        skill_id: str,
+        params: dict[str, Any],
+        *,
+        dry_run: bool | None = None,
+        trust_level: TrustLevel = "system",
+        approval_token: str | None = None,
+        context_texts: Sequence[str] = (),
+        lease_id: str | None = None,
+        lease_epoch: int | None = None,
+    ) -> dict[str, Any]:
         skill = self.registry.get(skill_id)
-        if skill is None:
-            res = self.adapter.run_skill(skill_id, params)
-            return dict(res) if isinstance(res, dict) else {"ok": True, "result": res}
-
-        snap = self.gateway.world_state.snapshot()
-        resolved = skill.resolve_parameter_values(params)
-        raw_ctx = params.get("_context")
-        exec_ctx: dict[str, Any] = {
-            "window_title": snap.active_window_title or str(resolved.get("window_title", "")),
-            "exit_code": 0,
-            "visible_selectors": {"body"},
-        }
-        if isinstance(raw_ctx, dict):
-            exec_ctx.update(raw_ctx)
-
-        executed_steps: list[dict[str, Any]] = []
-
-        def _resolve_det(
-            _step: SkillStep,
-            resolver: ResolverSpec,
-            _ctx: dict[str, Any],
-        ) -> dict[str, Any] | None:
-            if resolver.type in {"uia", "dom", "template", "ocr", "direct"}:
-                return {"resolver": resolver.type, **dict(resolver.params)}
-            return None
-
-        def _run_step(
-            step: SkillStep,
-            target: dict[str, Any] | None,
-            _ctx: dict[str, Any],
-        ) -> bool:
-            executed_steps.append(
-                {
-                    "step_id": step.step_id,
-                    "action": step.action,
-                    "resolver": target.get("resolver") if isinstance(target, dict) else "direct",
-                }
-            )
-            return True
-
-        executor = SkillExecutor(step_runner=_run_step, resolver_fn=_resolve_det)
-        exec_res = executor.execute(
-            skill,
+        return execute_catalog_skill(
+            skill=skill,
+            skill_id=skill_id,
             params=params,
-            context=exec_ctx,
-            allow_self_heal=False,
+            adapter=self.adapter,
+            gateway=self.gateway,
+            capability_registry=self.capability_registry,
+            verifier=self.verifier,
+            dry_run=dry_run,
+            trust_level=trust_level,
+            approval_token=approval_token,
+            context_texts=context_texts,
+            lease_id=lease_id,
+            lease_epoch=lease_epoch,
         )
-        verification_dict: dict[str, Any] | None = None
-        if exec_res.verification is not None:
-            verification_dict = {
-                "ok": exec_res.verification.ok,
-                "summary": exec_res.verification.summary,
-                "checks": [
-                    {
-                        "kind": chk.kind,
-                        "ok": chk.ok,
-                        "detail": chk.detail,
-                        "evidence": dict(chk.evidence),
-                    }
-                    for chk in exec_res.verification.checks
-                ],
-            }
-        return {
-            "ok": exec_res.ok,
-            "provider": "skills_catalog",
-            "skill_id": skill.skill_id,
-            "version": skill.version,
-            "status": skill.status,
-            "steps_executed": exec_res.steps_executed,
-            "executed_steps": executed_steps,
-            "cloud_calls": exec_res.cloud_calls,
-            "latency_ms": round(exec_res.latency_ms, 3),
-            "verification": verification_dict,
-            "reason": exec_res.reason,
-        }
 
 _ALLOWED_EXECUTE_ACTIONS: frozenset[str] = frozenset(
     {"click", "key", "drag", "scroll", "type_text", "key_chord"}
 )
 _VALID_SIDE_EFFECTS: frozenset[str] = frozenset({"read_only", "local_write", "external_write"})
-_VALID_POLICY_TRUST_LEVELS: frozenset[str] = frozenset(
-    {
-        "system",
-        "user",
-        "verified_skill",
-        "model_inferred",
-        "untrusted_screen",
-        "untrusted_web",
-    }
-)
-_VALID_POLICY_SIDE_EFFECTS: frozenset[str] = frozenset(
-    {
-        "read_only",
-        "local_write",
-        "external_write",
-        "system_exec",
-        "credential_access",
-    }
-)
 _VALID_TASK_STATUSES: frozenset[str] = frozenset(
     {
         "PENDING",
@@ -249,13 +197,17 @@ class McpToolSpec:
     name: str
     description: str
     input_schema: dict[str, Any]
+    annotations: dict[str, bool] = field(default_factory=dict)
 
     def to_mcp_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "name": self.name,
             "description": self.description,
             "inputSchema": self.input_schema,
         }
+        if self.annotations:
+            out["annotations"] = dict(self.annotations)
+        return out
 
 
 def _jsonrpc_result(req_id: Any, result: dict[str, Any]) -> dict[str, Any]:
@@ -330,10 +282,16 @@ class PatchworkMcpServer:
         server_version: str = SERVER_VERSION,
         register_default_handlers: bool = True,
         cross_process_lease: CrossProcessLeaseStore | None = None,
+        capability_registry: CapabilityRegistry | None = None,
+        dry_run_artifacts_root: Path | None = None,
+        task_db_path: Path | str | None = None,
     ) -> None:
         self.dry_run: bool = bool(dry_run)
         self._owns_cross_process_lease: bool = False
         self.cross_process_lease: CrossProcessLeaseStore | None = cross_process_lease
+        self.capability_registry: CapabilityRegistry = (
+            capability_registry if capability_registry is not None else CapabilityRegistry()
+        )
         if gateway is not None:
             self.gateway: ActionGateway = gateway
             if self.cross_process_lease is not None and self.gateway.cross_process_lease is None:
@@ -343,17 +301,24 @@ class PatchworkMcpServer:
                 dry_run=self.dry_run,
                 cross_process_lease=self.cross_process_lease,
             )
-        self._owns_task_engine: bool = task_engine is None
-        self.task_engine: TaskEngine = (
-            task_engine if task_engine is not None else TaskEngine(":memory:")
-        )
-        self.adapter: SkillAdapter = (
-            adapter if adapter is not None else Win32DesktopAdapter(dry_run=self.dry_run)
-        )
         self.incident_root: Path = (
             Path(incident_root)
             if incident_root is not None
             else Path(tempfile.gettempdir()) / "patchwork_use" / "incidents"
+        )
+        self._owns_task_engine: bool = task_engine is None
+        if task_engine is not None:
+            self.task_engine: TaskEngine = task_engine
+        else:
+            if task_db_path is not None:
+                resolved_db: Path | str = Path(task_db_path)
+            elif incident_root is not None:
+                resolved_db = self.incident_root.parent / "tasks.db"
+            else:
+                resolved_db = default_work_home() / "tasks.db"
+            self.task_engine = TaskEngine(resolved_db)
+        self.adapter: SkillAdapter = (
+            adapter if adapter is not None else Win32DesktopAdapter(dry_run=self.dry_run)
         )
         if skill_provider is not None:
             self.skill_provider: Any = skill_provider
@@ -366,6 +331,7 @@ class PatchworkMcpServer:
                     registry_dir=registry_dir,
                     adapter=self.adapter,
                     gateway=self.gateway,
+                    capability_registry=self.capability_registry,
                 )
             else:
                 self.skill_provider = None
@@ -376,6 +342,7 @@ class PatchworkMcpServer:
                 adapter=self.adapter,
                 skill_provider=self.skill_provider,
                 dry_run=self.dry_run,
+                dry_run_artifacts_root=dry_run_artifacts_root,
                 overwrite=False,
             )
         self.server_name: str = server_name
@@ -404,24 +371,11 @@ class PatchworkMcpServer:
     def _build_tool_specs() -> list[McpToolSpec]:
         trust_level_schema: dict[str, Any] = {
             "type": "string",
-            "enum": [
-                "system",
-                "user",
-                "verified_skill",
-                "model_inferred",
-                "untrusted_screen",
-                "untrusted_web",
-            ],
+            "enum": sorted(VALID_TRUST_LEVELS),
         }
         policy_side_effect_schema: dict[str, Any] = {
             "type": "string",
-            "enum": [
-                "read_only",
-                "local_write",
-                "external_write",
-                "system_exec",
-                "credential_access",
-            ],
+            "enum": sorted(VALID_SIDE_EFFECTS),
         }
         norm_box_schema: dict[str, Any] = {
             "type": "array",
@@ -438,6 +392,11 @@ class PatchworkMcpServer:
                     "properties": {},
                     "additionalProperties": False,
                 },
+                annotations={
+                    "readOnlyHint": True,
+                    "destructiveHint": False,
+                    "openWorldHint": False,
+                },
             ),
             McpToolSpec(
                 name="computer_inspect",
@@ -453,6 +412,11 @@ class PatchworkMcpServer:
                         },
                     },
                     "additionalProperties": False,
+                },
+                annotations={
+                    "readOnlyHint": True,
+                    "destructiveHint": False,
+                    "openWorldHint": False,
                 },
             ),
             McpToolSpec(
@@ -487,6 +451,11 @@ class PatchworkMcpServer:
                     },
                     "required": ["action"],
                     "additionalProperties": False,
+                },
+                annotations={
+                    "readOnlyHint": False,
+                    "destructiveHint": True,
+                    "openWorldHint": True,
                 },
             ),
             McpToolSpec(
@@ -526,6 +495,11 @@ class PatchworkMcpServer:
                     "required": ["goal"],
                     "additionalProperties": False,
                 },
+                annotations={
+                    "readOnlyHint": False,
+                    "destructiveHint": True,
+                    "openWorldHint": True,
+                },
             ),
             McpToolSpec(
                 name="task_status",
@@ -538,6 +512,11 @@ class PatchworkMcpServer:
                         "mission_id": {"type": "string"},
                     },
                     "additionalProperties": False,
+                },
+                annotations={
+                    "readOnlyHint": True,
+                    "destructiveHint": False,
+                    "openWorldHint": False,
                 },
             ),
             McpToolSpec(
@@ -552,11 +531,16 @@ class PatchworkMcpServer:
                     "required": ["task_id"],
                     "additionalProperties": False,
                 },
+                annotations={
+                    "readOnlyHint": False,
+                    "destructiveHint": True,
+                    "openWorldHint": True,
+                },
             ),
             McpToolSpec(
                 name="task_cancel",
                 description=(
-                    "Cancel a task in TaskEngine and revoke all active non-human leases "
+                    "Cancel a task in TaskEngine and revoke task-scoped leases "
                     "in ActionGateway.lease_manager."
                 ),
                 input_schema={
@@ -568,6 +552,11 @@ class PatchworkMcpServer:
                     "required": ["task_id"],
                     "additionalProperties": False,
                 },
+                annotations={
+                    "readOnlyHint": False,
+                    "destructiveHint": False,
+                    "openWorldHint": False,
+                },
             ),
             McpToolSpec(
                 name="skill_list",
@@ -578,6 +567,11 @@ class PatchworkMcpServer:
                         "query": {"type": "string", "default": ""},
                     },
                     "additionalProperties": False,
+                },
+                annotations={
+                    "readOnlyHint": True,
+                    "destructiveHint": False,
+                    "openWorldHint": False,
                 },
             ),
             McpToolSpec(
@@ -600,6 +594,11 @@ class PatchworkMcpServer:
                     },
                     "required": ["skill_id"],
                     "additionalProperties": False,
+                },
+                annotations={
+                    "readOnlyHint": False,
+                    "destructiveHint": True,
+                    "openWorldHint": True,
                 },
             ),
             McpToolSpec(
@@ -633,6 +632,11 @@ class PatchworkMcpServer:
                     },
                     "additionalProperties": False,
                 },
+                annotations={
+                    "readOnlyHint": False,
+                    "destructiveHint": False,
+                    "openWorldHint": False,
+                },
             ),
             McpToolSpec(
                 name="policy_inspect",
@@ -641,6 +645,11 @@ class PatchworkMcpServer:
                     "type": "object",
                     "properties": {},
                     "additionalProperties": False,
+                },
+                annotations={
+                    "readOnlyHint": True,
+                    "destructiveHint": False,
+                    "openWorldHint": False,
                 },
             ),
         ]
@@ -807,8 +816,23 @@ class PatchworkMcpServer:
             if canonical_name == "policy_inspect":
                 return self._tool_policy_inspect()
             return {"ok": False, "error": f"UNKNOWN_TOOL:{name}"}, True
-        except Exception as exc:  # noqa: BLE001
-            return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}, True
+        except ValueError as exc:
+            err_code = str(exc).strip()
+            if _SAFE_ERROR_CODE_RE.fullmatch(err_code):
+                return {"ok": False, "error": err_code}, True
+            _LOGGER.warning("MCP tool %s argument error", canonical_name, exc_info=True)
+            return {
+                "ok": False,
+                "error": "INVALID_ARGUMENTS",
+                "message": "Invalid tool arguments.",
+            }, True
+        except Exception:  # noqa: BLE001
+            _LOGGER.exception("MCP tool %s failed", canonical_name)
+            return {
+                "ok": False,
+                "error": "INTERNAL_ERROR",
+                "message": "Tool execution failed due to an internal error.",
+            }, True
 
     def _tool_policy_inspect(self) -> tuple[dict[str, Any], bool]:
         return {
@@ -897,43 +921,31 @@ class PatchworkMcpServer:
         arg_dry_run = bool(args.get("dry_run", False))
         effective_intent_dry_run: bool | None = True if (self.dry_run or arg_dry_run) else None
 
-        trust_level_raw = str(args.get("trust_level", "system")).strip()
-        if trust_level_raw not in _VALID_POLICY_TRUST_LEVELS:
-            return {
-                "ok": False,
-                "executed": False,
-                "error": f"INVALID_TRUST_LEVEL:{trust_level_raw}",
-            }, True
-        side_effect_raw = str(args.get("side_effect", "read_only")).strip()
-        if side_effect_raw not in _VALID_POLICY_SIDE_EFFECTS:
-            return {
-                "ok": False,
-                "executed": False,
-                "error": f"INVALID_SIDE_EFFECT:{side_effect_raw}",
-            }, True
+        raw_trust = args.get("trust_level")
+        raw_se = args.get("side_effect")
         approval_token_val = args.get("approval_token")
         approval_token = str(approval_token_val) if approval_token_val is not None else None
         context_texts = _parse_context_texts(args.get("context_texts"))
         structured_box_norm = _parse_norm_box(args.get("structured_box_norm"), "structured_box_norm")
         visual_box_norm = _parse_norm_box(args.get("visual_box_norm"), "visual_box_norm")
 
-        intent = ActionIntent(
+        intent = build_authorized_intent(
             action_id=action_id,
             source="mcp",
             capability=f"computer.{action}",
             target=target,
             arguments=action_params,
-            observed_revision=observed_rev,
-            lease_id=lease_id,
-            lease_epoch=lease_epoch,
-            deadline_ns=deadline_ns,
-            expected_hwnd=expected_hwnd,
-            dry_run=effective_intent_dry_run,
-            max_revision_skew=max_skew,
-            trust_level=cast(TrustLevel, trust_level_raw),
-            side_effect=cast(ActionSideEffect, side_effect_raw),
+            raw_trust_level=str(raw_trust) if raw_trust is not None else None,
+            raw_side_effect=str(raw_se) if raw_se is not None else None,
             approval_token=approval_token,
             context_texts=context_texts,
+            dry_run=effective_intent_dry_run,
+            lease_id=lease_id,
+            lease_epoch=lease_epoch,
+            observed_revision=observed_rev,
+            max_revision_skew=max_skew,
+            deadline_ns=deadline_ns,
+            expected_hwnd=expected_hwnd,
             structured_box_norm=structured_box_norm,
             visual_box_norm=visual_box_norm,
         )
@@ -953,6 +965,7 @@ class PatchworkMcpServer:
             "ok": decision.ok,
             "executed": decision.executed,
             "dry_run": decision.dry_run,
+            "execution_mode": decision.execution_mode,
             "blocked_reason": decision.blocked_reason,
             "action_id": decision.action_id,
             "lease_epoch": decision.lease_epoch,
@@ -1056,7 +1069,13 @@ class PatchworkMcpServer:
         except KeyError:
             return {"ok": False, "error": f"TASK_NOT_FOUND:{task_id}"}, True
 
-        revoked_leases = self.gateway.lease_manager.revoke_all_below(PRIORITY_HUMAN)
+        revoked_leases = self.gateway.lease_manager.revoke_owner(f"task:{task_id}")
+        revoked_leases += self.gateway.lease_manager.revoke_owner(task_id)
+        if isinstance(snap.metadata, dict):
+            meta_lease_id = snap.metadata.get("lease_id")
+            if isinstance(meta_lease_id, str) and meta_lease_id.strip():
+                if self.gateway.lease_manager.revoke_lease(meta_lease_id.strip()):
+                    revoked_leases += 1
         self.gateway.cancel_call(task_id)
         return {
             "ok": True,
@@ -1114,58 +1133,68 @@ class PatchworkMcpServer:
         arg_dry_run = bool(args.get("dry_run", False))
         effective_intent_dry_run: bool | None = True if (self.dry_run or arg_dry_run) else None
 
-        trust_level_raw = str(args.get("trust_level", "system")).strip()
-        if trust_level_raw not in _VALID_POLICY_TRUST_LEVELS:
-            return {
-                "ok": False,
-                "executed": False,
-                "error": f"INVALID_TRUST_LEVEL:{trust_level_raw}",
-            }, True
-        side_effect_raw = str(args.get("side_effect", "read_only")).strip()
-        if side_effect_raw not in _VALID_POLICY_SIDE_EFFECTS:
-            return {
-                "ok": False,
-                "executed": False,
-                "error": f"INVALID_SIDE_EFFECT:{side_effect_raw}",
-            }, True
+        raw_trust = args.get("trust_level")
+        raw_se = args.get("side_effect")
         approval_token_val = args.get("approval_token")
         approval_token = str(approval_token_val) if approval_token_val is not None else None
         context_texts = _parse_context_texts(args.get("context_texts"))
 
-        intent = ActionIntent(
+        intent = build_authorized_intent(
             action_id=action_id,
             source="mcp",
             capability="skill.run",
             target=skill_id,
             arguments=skill_params,
+            raw_trust_level=str(raw_trust) if raw_trust is not None else None,
+            raw_side_effect=str(raw_se) if raw_se is not None else None,
+            approval_token=approval_token,
+            context_texts=context_texts,
+            dry_run=effective_intent_dry_run,
             lease_id=lease_id,
             lease_epoch=lease_epoch,
             expected_hwnd=expected_hwnd,
-            dry_run=effective_intent_dry_run,
-            trust_level=cast(TrustLevel, trust_level_raw),
-            side_effect=cast(ActionSideEffect, side_effect_raw),
-            approval_token=approval_token,
-            context_texts=context_texts,
         )
+
+        effective_dry_run = bool(self.dry_run or self.gateway.dry_run or arg_dry_run)
 
         def _exec() -> dict[str, Any]:
             if self.skill_provider is not None and hasattr(self.skill_provider, "run_skill"):
-                res = self.skill_provider.run_skill(skill_id, skill_params)
+                res = invoke_skill_provider_compat(
+                    self.skill_provider,
+                    skill_id,
+                    skill_params,
+                    dry_run=effective_dry_run,
+                    trust_level=cast(TrustLevel, intent.trust_level),
+                    approval_token=approval_token,
+                    context_texts=context_texts,
+                    lease_id=lease_id,
+                    lease_epoch=lease_epoch,
+                )
             else:
                 res = self.adapter.run_skill(skill_id, skill_params)
             return dict(res) if isinstance(res, dict) else {"ok": True, "result": res}
 
         decision = self.gateway.dispatch(intent, _exec)
+        detail = dict(decision.detail)
+        if (
+            decision.ok
+            and decision.dry_run
+            and isinstance(self.skill_provider, _DefaultCatalogSkillProvider)
+            and self.skill_provider.registry.get(skill_id) is not None
+        ):
+            sim = self.skill_provider.run_skill(skill_id, skill_params, dry_run=True)
+            detail.update(sim)
         payload = {
             "ok": decision.ok,
             "executed": decision.executed,
             "dry_run": decision.dry_run,
+            "execution_mode": decision.execution_mode,
             "blocked_reason": decision.blocked_reason,
             "skill_id": skill_id,
             "action_id": decision.action_id,
             "lease_epoch": decision.lease_epoch,
             "world_revision": decision.world_revision,
-            "detail": dict(decision.detail),
+            "detail": detail,
         }
         return payload, not decision.ok
 
@@ -1179,9 +1208,9 @@ class PatchworkMcpServer:
     def _tool_incident_inspect(self, args: dict[str, Any]) -> tuple[dict[str, Any], bool]:
         incident_id = str(args.get("incident_id", "")).strip()
         limit = max(1, min(200, int(args.get("limit", 20))))
-        bundles = self._find_incident_bundles()
 
         if not incident_id:
+            bundles = self._find_incident_bundles()
             items: list[dict[str, Any]] = []
             for bpath in bundles[:limit]:
                 try:
@@ -1213,17 +1242,33 @@ class PatchworkMcpServer:
 
         matched_path: Path | None = None
         matched_bundle: dict[str, Any] | None = None
-        for bpath in bundles:
-            try:
-                data = json.loads(bpath.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                continue
-            if not isinstance(data, dict):
-                continue
-            if str(data.get("incident_id", bpath.parent.name)) == incident_id:
-                matched_path = bpath
-                matched_bundle = data
-                break
+        if "/" not in incident_id and "\\" not in incident_id and incident_id not in (".", ".."):
+            direct_path = self.incident_root / incident_id / "incident_bundle.v2.json"
+            if direct_path.is_file():
+                try:
+                    if direct_path.resolve().is_relative_to(self.incident_root.resolve()):
+                        data = json.loads(direct_path.read_text(encoding="utf-8"))
+                        if (
+                            isinstance(data, dict)
+                            and str(data.get("incident_id", direct_path.parent.name)) == incident_id
+                        ):
+                            matched_path = direct_path
+                            matched_bundle = data
+                except (OSError, json.JSONDecodeError):
+                    pass
+
+        if matched_path is None:
+            for bpath in self._find_incident_bundles():
+                try:
+                    data = json.loads(bpath.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError):
+                    continue
+                if not isinstance(data, dict):
+                    continue
+                if str(data.get("incident_id", bpath.parent.name)) == incident_id:
+                    matched_path = bpath
+                    matched_bundle = data
+                    break
 
         if matched_path is None or matched_bundle is None:
             return {

@@ -282,7 +282,8 @@ def test_mcp_task_lifecycle_and_cancel_revokes_non_human_leases(tmp_path: Path) 
         assert resumed["isError"] is False
         assert resumed["structuredContent"]["task"]["status"] == "SUCCEEDED"
 
-        # Submit a second task, acquire non-human lease, then cancel and verify lease revocation
+        # Submit a second task, acquire both task-scoped and unrelated worker leases,
+        # then cancel and verify ONLY the cancelled task's lease is revoked.
         _call_tool(
             server,
             23,
@@ -293,16 +294,21 @@ def test_mcp_task_lifecycle_and_cancel_revokes_non_human_leases(tmp_path: Path) 
                 "steps": [{"step_id": "s1", "action": "noop_step"}],
             },
         )
-        auto_lease = gateway.lease_manager.acquire("mcp_worker", PRIORITY_LIVE)
-        assert not auto_lease.revoked
+        task_lease = gateway.lease_manager.acquire("task:t_cancel_1", PRIORITY_LIVE)
+        other_lease = gateway.lease_manager.acquire("other_worker", PRIORITY_LIVE)
+        assert not task_lease.revoked
+        assert not other_lease.revoked
 
         cancelled = _call_tool(server, 24, "task.cancel", {"task_id": "t_cancel_1", "reason": "user_abort"})
         assert cancelled["isError"] is False
         assert cancelled["structuredContent"]["task"]["status"] == "CANCELLED"
-        assert cancelled["structuredContent"]["revoked_leases"] >= 1
-        valid, reason = gateway.lease_manager.is_valid(auto_lease.lease_id, auto_lease.epoch)
+        assert cancelled["structuredContent"]["revoked_leases"] == 1
+        valid, reason = gateway.lease_manager.is_valid(task_lease.lease_id, task_lease.epoch)
         assert valid is False
         assert reason == "LEASE_REVOKED"
+        assert task_lease.revoked is True
+        assert other_lease.revoked is False
+        assert gateway.lease_manager.active_owner() == "other_worker"
 
         # Human lease is NOT revoked by task.cancel
         human_lease = gateway.lease_manager.acquire("human", PRIORITY_HUMAN)

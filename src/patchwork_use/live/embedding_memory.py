@@ -10,7 +10,7 @@ similarity, zero extra dependencies) for:
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 import hashlib
 import json
@@ -23,6 +23,7 @@ import time
 from typing import Any
 
 from ..core.config import ApiKeyResolver, KeyTier, normalize_proxy_env, resolve_api_key
+from ..core.grounding import is_quota_or_transient_error
 from .decision_engine import (
     VideoAuditReport,
     default_usage_path,
@@ -30,8 +31,13 @@ from .decision_engine import (
 )
 from .video_recorder import TimeSlicePacket
 
+try:
+    import numpy as np
+except ImportError:  # pragma: no cover
+    np = None  # type: ignore[assignment]
 
-def _pack_f32(vec: list[float]) -> bytes:
+
+def _pack_f32(vec: Sequence[float]) -> bytes:
     return struct.pack(f"<{len(vec)}f", *vec)
 
 
@@ -42,7 +48,7 @@ def _unpack_f32(blob: bytes) -> list[float]:
     return list(struct.unpack(f"<{count}f", blob))
 
 
-def cosine_similarity(a: list[float], b: list[float]) -> float:
+def cosine_similarity(a: Sequence[float], b: Sequence[float]) -> float:
     """Pure-Python cosine similarity for two equal-length float vectors."""
     if not a or not b or len(a) != len(b):
         return 0.0
@@ -57,6 +63,50 @@ def cosine_similarity(a: list[float], b: list[float]) -> float:
     if denom <= 1e-12:
         return 0.0
     return max(-1.0, min(1.0, dot / denom))
+
+
+def normalize_vector(vec: Sequence[float]) -> list[float]:
+    """Return an L2-normalized copy of ``vec`` (zero vectors stay zero)."""
+    vals = [float(x) for x in vec]
+    if not vals:
+        return []
+    norm = math.sqrt(sum(x * x for x in vals))
+    if norm <= 1e-12:
+        return [0.0] * len(vals)
+    return [x / norm for x in vals]
+
+
+def subtract_vectors(a: Sequence[float], b: Sequence[float]) -> list[float]:
+    """Return element-wise difference ``a - b`` for two equal-length float vectors."""
+    if len(a) != len(b):
+        raise ValueError(f"Vector dimension mismatch: {len(a)} != {len(b)}")
+    return [float(x) - float(y) for x, y in zip(a, b)]
+
+
+def centered_cosine_similarity(
+    a: Sequence[float],
+    b: Sequence[float],
+    mean_vec: Sequence[float] | None,
+) -> float:
+    """Cosine similarity after subtracting ``mean_vec`` (falls back to raw cosine if unavailable)."""
+    if not a or not b or len(a) != len(b):
+        return 0.0
+    if mean_vec is not None and len(mean_vec) == len(a):
+        return cosine_similarity(subtract_vectors(a, mean_vec), subtract_vectors(b, mean_vec))
+    return cosine_similarity(a, b)
+
+
+def compute_state_delta(
+    before_vec: Sequence[float],
+    after_vec: Sequence[float],
+    *,
+    normalize: bool = True,
+) -> list[float]:
+    """Compute state-transition delta ``after_vec - before_vec``, L2-normalized by default."""
+    delta = subtract_vectors(after_vec, before_vec)
+    if normalize:
+        return normalize_vector(delta)
+    return delta
 
 
 def _deterministic_dry_run_vector(seed_bytes: bytes, dim: int) -> list[float]:
@@ -103,6 +153,30 @@ class SimilarMatch:
         }
 
 
+@dataclass(slots=True)
+class TransitionMatch:
+    """One state-transition delta (Δz) similarity search match from ``vector_memory.db``."""
+
+    transition_id: int
+    similarity: float
+    zone: str
+    action_label: str
+    stage_id: str
+    summary: str
+    outcome_ok: bool
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "transition_id": self.transition_id,
+            "similarity": round(self.similarity, 4),
+            "zone": self.zone,
+            "action_label": self.action_label,
+            "stage_id": self.stage_id,
+            "summary": self.summary,
+            "outcome_ok": self.outcome_ok,
+        }
+
+
 class GeminiEmbedding2Memory:
     """SQLite-backed multimodal vector memory powered by ``gemini-embedding-2``."""
 
@@ -118,6 +192,7 @@ class GeminiEmbedding2Memory:
         client_factory: Callable[[KeyTier], Any] | None = None,
         api_key_resolver: ApiKeyResolver | None = None,
         default_proxy: str | None = None,
+        budget_controller: Any | None = None,
     ) -> None:
         self.db_path = Path(db_path)
         self.env_file = env_file
@@ -130,47 +205,93 @@ class GeminiEmbedding2Memory:
             api_key_resolver if api_key_resolver is not None else resolve_api_key
         )
         self._default_proxy = default_proxy
+        self.budget_controller: Any | None = budget_controller
         self._clients: dict[KeyTier, Any] = {}
         self._client_lock = threading.Lock()
-        self._db_lock = threading.Lock()
+        self._db_lock = threading.RLock()
+        self._conn: sqlite3.Connection | None = None
+        self._closed = False
         self._init_db()
 
-    def _connect(self) -> sqlite3.Connection:
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(str(self.db_path), timeout=30.0)
-        conn.row_factory = sqlite3.Row
-        return conn
+    def _get_conn(self) -> sqlite3.Connection:
+        with self._db_lock:
+            if self._closed:
+                raise sqlite3.ProgrammingError("Cannot operate on a closed GeminiEmbedding2Memory.")
+            if self._conn is None:
+                if str(self.db_path) != ":memory:":
+                    self.db_path.parent.mkdir(parents=True, exist_ok=True)
+                conn = sqlite3.connect(str(self.db_path), timeout=30.0, check_same_thread=False)
+                conn.row_factory = sqlite3.Row
+                conn.execute("PRAGMA busy_timeout=5000;")
+                conn.execute("PRAGMA journal_mode=WAL;")
+                conn.execute("PRAGMA synchronous=NORMAL;")
+                self._conn = conn
+            return self._conn
+
+    def close(self) -> None:
+        """Close the persistent SQLite connection cleanly."""
+        with self._db_lock:
+            if self._conn is not None and not self._closed:
+                self._conn.close()
+                self._conn = None
+                self._closed = True
+
+    def __enter__(self) -> GeminiEmbedding2Memory:
+        return self
+
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
+        self.close()
 
     def _init_db(self) -> None:
         with self._db_lock:
-            conn = self._connect()
-            try:
-                conn.executescript(
-                    """
-                    CREATE TABLE IF NOT EXISTS memory_entries (
-                        id INTEGER PRIMARY KEY AUTOINCREMENT,
-                        ts REAL NOT NULL,
-                        zone TEXT NOT NULL,
-                        stage_id TEXT NOT NULL,
-                        segment_id TEXT NOT NULL DEFAULT '',
-                        clip_path TEXT NOT NULL DEFAULT '',
-                        summary TEXT NOT NULL DEFAULT '',
-                        is_anomaly INTEGER NOT NULL DEFAULT 0,
-                        fixed_bug_id TEXT NOT NULL DEFAULT '',
-                        visual_score REAL NOT NULL DEFAULT 0.0,
-                        dim INTEGER NOT NULL,
-                        vec_blob BLOB NOT NULL,
-                        meta_json TEXT NOT NULL DEFAULT '{}'
-                    );
-                    CREATE INDEX IF NOT EXISTS idx_mem_zone_id
-                        ON memory_entries(zone, id DESC);
-                    CREATE INDEX IF NOT EXISTS idx_mem_anomaly_zone
-                        ON memory_entries(is_anomaly, zone);
-                    """
-                )
-                conn.commit()
-            finally:
-                conn.close()
+            conn = self._get_conn()
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS memory_entries (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ts REAL NOT NULL,
+                    zone TEXT NOT NULL,
+                    stage_id TEXT NOT NULL,
+                    segment_id TEXT NOT NULL DEFAULT '',
+                    clip_path TEXT NOT NULL DEFAULT '',
+                    summary TEXT NOT NULL DEFAULT '',
+                    is_anomaly INTEGER NOT NULL DEFAULT 0,
+                    fixed_bug_id TEXT NOT NULL DEFAULT '',
+                    visual_score REAL NOT NULL DEFAULT 0.0,
+                    dim INTEGER NOT NULL,
+                    vec_blob BLOB NOT NULL,
+                    meta_json TEXT NOT NULL DEFAULT '{}'
+                );
+                CREATE INDEX IF NOT EXISTS idx_mem_zone_id
+                    ON memory_entries(zone, id DESC);
+                CREATE INDEX IF NOT EXISTS idx_mem_anomaly_zone
+                    ON memory_entries(is_anomaly, zone);
+
+                CREATE TABLE IF NOT EXISTS corpus_means (
+                    zone TEXT PRIMARY KEY,
+                    dim INTEGER NOT NULL,
+                    count INTEGER NOT NULL,
+                    mean_blob BLOB NOT NULL,
+                    updated_ts REAL NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS state_transitions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    created_ts REAL NOT NULL,
+                    zone TEXT NOT NULL,
+                    stage_id TEXT NOT NULL DEFAULT '',
+                    action_label TEXT NOT NULL DEFAULT '',
+                    summary TEXT NOT NULL DEFAULT '',
+                    outcome_ok INTEGER NOT NULL DEFAULT 1,
+                    dim INTEGER NOT NULL,
+                    delta_blob BLOB NOT NULL,
+                    meta_json TEXT NOT NULL DEFAULT '{}'
+                );
+                CREATE INDEX IF NOT EXISTS idx_trans_zone_id
+                    ON state_transitions(zone, id DESC);
+                """
+            )
+            conn.commit()
 
     def _get_client(self, tier: KeyTier) -> Any:
         with self._client_lock:
@@ -246,6 +367,36 @@ class GeminiEmbedding2Memory:
             }
         except Exception as free_exc:
             fallback_reason = f"{type(free_exc).__name__}: {str(free_exc)[:200]}"
+            if not is_quota_or_transient_error(free_exc):
+                latency_ms = (time.perf_counter() - t0) * 1000.0
+                record_v2_api_usage(
+                    self.usage_path,
+                    model=self.model,
+                    tier_used="free",
+                    fallback_reason="",
+                    ok=False,
+                    latency_ms=latency_ms,
+                    meta=meta,
+                )
+                raise
+
+        if self.budget_controller is not None:
+            auth = self.budget_controller.authorize_call(
+                self.model,
+                preferred_tier="paid",
+            )
+            if not auth.allowed:
+                latency_ms = (time.perf_counter() - t0) * 1000.0
+                record_v2_api_usage(
+                    self.usage_path,
+                    model=self.model,
+                    tier_used="paid",
+                    fallback_reason=f"{fallback_reason} | budget_denied={auth.reason}",
+                    ok=False,
+                    latency_ms=latency_ms,
+                    meta=meta,
+                )
+                raise RuntimeError(f"Budget denied paid fallback for {self.model}: {auth.reason}")
 
         t1 = time.perf_counter()
         try:
@@ -383,17 +534,14 @@ class GeminiEmbedding2Memory:
 
     def _get_latest_zone_vector(self, zone: str) -> list[float] | None:
         with self._db_lock:
-            conn = self._connect()
-            try:
-                row = conn.execute(
-                    "SELECT vec_blob FROM memory_entries WHERE zone = ? AND segment_id != '' ORDER BY id DESC LIMIT 1",
-                    (zone,),
-                ).fetchone()
-                if row is None:
-                    return None
-                return _unpack_f32(bytes(row["vec_blob"]))
-            finally:
-                conn.close()
+            conn = self._get_conn()
+            row = conn.execute(
+                "SELECT vec_blob FROM memory_entries WHERE zone = ? AND segment_id != '' ORDER BY id DESC LIMIT 1",
+                (zone,),
+            ).fetchone()
+            if row is None:
+                return None
+            return _unpack_f32(bytes(row["vec_blob"]))
 
     def search_similar(
         self,
@@ -423,26 +571,65 @@ class GeminiEmbedding2Memory:
             sql += " WHERE " + " AND ".join(clauses)
 
         with self._db_lock:
-            conn = self._connect()
-            try:
-                rows = conn.execute(sql, params).fetchall()
-            finally:
-                conn.close()
+            conn = self._get_conn()
+            cur = conn.cursor()
+            cur.row_factory = None
+            rows = cur.execute(sql, params).fetchall()
+
+        if not rows:
+            return []
+
+        qdim = len(query_vec)
+        expected_nbytes = qdim * 4
+        if np is not None and all(len(r[7]) == expected_nbytes for r in rows):
+            buf = b"".join(r[7] if isinstance(r[7], bytes) else bytes(r[7]) for r in rows)
+            mat = np.frombuffer(buf, dtype="<f4").reshape(len(rows), qdim)
+            qv = np.asarray(query_vec, dtype=np.float32)
+            q_norm = float(np.linalg.norm(qv))
+            if q_norm <= 1e-12:
+                sims = np.zeros(len(rows), dtype=np.float64)
+            else:
+                denom = np.linalg.norm(mat, axis=1).astype(np.float64) * q_norm
+                dots = (mat @ qv).astype(np.float64)
+                sims = np.where(denom > 1e-12, dots / np.maximum(denom, 1e-12), 0.0)
+                sims = np.clip(sims, -1.0, 1.0)
+
+            n = len(rows)
+            k = min(top_k, n)
+            if k < n:
+                part = np.argpartition(-sims, k)[:k]
+                order = part[np.argsort(-sims[part], kind="stable")]
+            else:
+                order = np.argsort(-sims, kind="stable")
+
+            return [
+                SimilarMatch(
+                    entry_id=int(rows[idx][0]),
+                    similarity=float(sims[idx]),
+                    zone=str(rows[idx][1]),
+                    stage_id=str(rows[idx][2]),
+                    summary=str(rows[idx][3]),
+                    is_anomaly=bool(rows[idx][4]),
+                    fixed_bug_id=str(rows[idx][5]),
+                    clip_path=str(rows[idx][6]),
+                )
+                for idx in order
+            ]
 
         scored: list[SimilarMatch] = []
         for row in rows:
-            vec = _unpack_f32(bytes(row["vec_blob"]))
+            vec = _unpack_f32(bytes(row[7]))
             sim = cosine_similarity(query_vec, vec)
             scored.append(
                 SimilarMatch(
-                    entry_id=int(row["id"]),
+                    entry_id=int(row[0]),
                     similarity=sim,
-                    zone=str(row["zone"]),
-                    stage_id=str(row["stage_id"]),
-                    summary=str(row["summary"]),
-                    is_anomaly=bool(row["is_anomaly"]),
-                    fixed_bug_id=str(row["fixed_bug_id"]),
-                    clip_path=str(row["clip_path"]),
+                    zone=str(row[1]),
+                    stage_id=str(row[2]),
+                    summary=str(row[3]),
+                    is_anomaly=bool(row[4]),
+                    fixed_bug_id=str(row[5]),
+                    clip_path=str(row[6]),
                 )
             )
         scored.sort(key=lambda m: m.similarity, reverse=True)
@@ -464,34 +651,31 @@ class GeminiEmbedding2Memory:
     ) -> int:
         blob = _pack_f32(vec)
         with self._db_lock:
-            conn = self._connect()
-            try:
-                cur = conn.execute(
-                    """
-                    INSERT INTO memory_entries (
-                        ts, zone, stage_id, segment_id, clip_path, summary,
-                        is_anomaly, fixed_bug_id, visual_score, dim, vec_blob, meta_json
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        time.time(),
-                        zone,
-                        stage_id,
-                        segment_id,
-                        clip_path,
-                        summary,
-                        1 if is_anomaly else 0,
-                        fixed_bug_id,
-                        float(visual_score),
-                        len(vec),
-                        blob,
-                        json.dumps(meta, ensure_ascii=False),
-                    ),
-                )
-                conn.commit()
-                return int(cur.lastrowid or 0)
-            finally:
-                conn.close()
+            conn = self._get_conn()
+            cur = conn.execute(
+                """
+                INSERT INTO memory_entries (
+                    ts, zone, stage_id, segment_id, clip_path, summary,
+                    is_anomaly, fixed_bug_id, visual_score, dim, vec_blob, meta_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    time.time(),
+                    zone,
+                    stage_id,
+                    segment_id,
+                    clip_path,
+                    summary,
+                    1 if is_anomaly else 0,
+                    fixed_bug_id,
+                    float(visual_score),
+                    len(vec),
+                    blob,
+                    json.dumps(meta, ensure_ascii=False),
+                ),
+            )
+            conn.commit()
+            return int(cur.lastrowid or 0)
 
     def index_clip(
         self,
@@ -618,9 +802,231 @@ class GeminiEmbedding2Memory:
             meta={"seeded": True, "embed_meta": embed_meta},
         )
 
+    def update_corpus_mean(self, zone: str, vec: Sequence[float]) -> list[float]:
+        """Update per-zone running corpus mean via Welford's online algorithm."""
+        vals = [float(x) for x in vec]
+        if not vals:
+            return []
+        dim = len(vals)
+        now_ts = time.time()
+        with self._db_lock:
+            conn = self._get_conn()
+            row = conn.execute(
+                "SELECT dim, count, mean_blob FROM corpus_means WHERE zone = ?",
+                (zone,),
+            ).fetchone()
+            if row is None or int(row["dim"]) != dim or int(row["count"]) <= 0:
+                new_count = 1
+                new_mean = list(vals)
+            else:
+                old_count = int(row["count"])
+                old_mean = _unpack_f32(bytes(row["mean_blob"]))
+                if len(old_mean) != dim:
+                    new_count = 1
+                    new_mean = list(vals)
+                else:
+                    new_count = old_count + 1
+                    inv_n = 1.0 / float(new_count)
+                    new_mean = [m + (x - m) * inv_n for m, x in zip(old_mean, vals)]
+            blob = _pack_f32(new_mean)
+            conn.execute(
+                """
+                INSERT INTO corpus_means (zone, dim, count, mean_blob, updated_ts)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(zone) DO UPDATE SET
+                    dim = excluded.dim,
+                    count = excluded.count,
+                    mean_blob = excluded.mean_blob,
+                    updated_ts = excluded.updated_ts
+                """,
+                (zone, dim, new_count, blob, now_ts),
+            )
+            conn.commit()
+            return _unpack_f32(blob)
+
+    def get_corpus_mean(self, zone: str) -> list[float] | None:
+        """Fetch persisted corpus mean vector for ``zone``, or ``None`` if unset."""
+        with self._db_lock:
+            conn = self._get_conn()
+            row = conn.execute(
+                "SELECT mean_blob FROM corpus_means WHERE zone = ?",
+                (zone,),
+            ).fetchone()
+            if row is None:
+                return None
+            return _unpack_f32(bytes(row["mean_blob"]))
+
+    def record_transition(
+        self,
+        before_vec: Sequence[float],
+        after_vec: Sequence[float],
+        *,
+        zone: str,
+        action_label: str,
+        stage_id: str = "",
+        summary: str = "",
+        outcome_ok: bool = True,
+        meta: dict[str, Any] | None = None,
+    ) -> int:
+        """Compute and persist normalized state-transition delta ``after_vec - before_vec``."""
+        delta = compute_state_delta(before_vec, after_vec, normalize=True)
+        blob = _pack_f32(delta)
+        with self._db_lock:
+            conn = self._get_conn()
+            cur = conn.execute(
+                """
+                INSERT INTO state_transitions (
+                    created_ts, zone, stage_id, action_label, summary,
+                    outcome_ok, dim, delta_blob, meta_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    time.time(),
+                    zone,
+                    stage_id,
+                    action_label,
+                    summary,
+                    1 if outcome_ok else 0,
+                    len(delta),
+                    blob,
+                    json.dumps(meta or {}, ensure_ascii=False),
+                ),
+            )
+            conn.commit()
+            return int(cur.lastrowid or 0)
+
+    def search_similar_transitions(
+        self,
+        delta_vec: Sequence[float],
+        *,
+        zone: str | None = None,
+        top_k: int = 5,
+        min_similarity: float = 0.0,
+    ) -> list[TransitionMatch]:
+        """Return up to ``top_k`` recorded state transitions ordered by cosine similarity."""
+        if top_k <= 0 or not delta_vec:
+            return []
+
+        clauses: list[str] = []
+        params: list[Any] = []
+        if zone is not None:
+            clauses.append("zone = ?")
+            params.append(zone)
+
+        sql = (
+            "SELECT id, zone, stage_id, action_label, summary, outcome_ok, delta_blob "
+            "FROM state_transitions"
+        )
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
+
+        with self._db_lock:
+            conn = self._get_conn()
+            cur = conn.cursor()
+            cur.row_factory = None
+            rows = cur.execute(sql, params).fetchall()
+
+        if not rows:
+            return []
+
+        qdim = len(delta_vec)
+        expected_nbytes = qdim * 4
+        if np is not None and all(len(r[6]) == expected_nbytes for r in rows):
+            buf = b"".join(r[6] if isinstance(r[6], bytes) else bytes(r[6]) for r in rows)
+            mat = np.frombuffer(buf, dtype="<f4").reshape(len(rows), qdim)
+            qv = np.asarray(delta_vec, dtype=np.float32)
+            q_norm = float(np.linalg.norm(qv))
+            if q_norm <= 1e-12:
+                sims = np.zeros(len(rows), dtype=np.float64)
+            else:
+                denom = np.linalg.norm(mat, axis=1).astype(np.float64) * q_norm
+                dots = (mat @ qv).astype(np.float64)
+                sims = np.where(denom > 1e-12, dots / np.maximum(denom, 1e-12), 0.0)
+                sims = np.clip(sims, -1.0, 1.0)
+
+            valid_idx = np.flatnonzero(sims >= float(min_similarity))
+            if len(valid_idx) == 0:
+                return []
+            k = min(top_k, len(valid_idx))
+            if k < len(valid_idx):
+                sub = sims[valid_idx]
+                part = np.argpartition(-sub, k)[:k]
+                order = valid_idx[part[np.argsort(-sub[part], kind="stable")]]
+            else:
+                order = valid_idx[np.argsort(-sims[valid_idx], kind="stable")]
+
+            return [
+                TransitionMatch(
+                    transition_id=int(rows[idx][0]),
+                    similarity=float(sims[idx]),
+                    zone=str(rows[idx][1]),
+                    action_label=str(rows[idx][3]),
+                    stage_id=str(rows[idx][2]),
+                    summary=str(rows[idx][4]),
+                    outcome_ok=bool(rows[idx][5]),
+                )
+                for idx in order
+            ]
+
+        scored: list[TransitionMatch] = []
+        for row in rows:
+            vec = _unpack_f32(bytes(row[6]))
+            sim = cosine_similarity(delta_vec, vec)
+            if sim < min_similarity:
+                continue
+            scored.append(
+                TransitionMatch(
+                    transition_id=int(row[0]),
+                    similarity=sim,
+                    zone=str(row[1]),
+                    action_label=str(row[3]),
+                    stage_id=str(row[2]),
+                    summary=str(row[4]),
+                    outcome_ok=bool(row[5]),
+                )
+            )
+        scored.sort(key=lambda m: m.similarity, reverse=True)
+        return scored[:top_k]
+
+    def check_stuck_centered(
+        self,
+        current_vec: Sequence[float],
+        previous_vec: Sequence[float],
+        *,
+        zone: str,
+        raw_threshold: float = 0.96,
+        centered_threshold: float = 0.92,
+    ) -> tuple[bool, float, float]:
+        """Check stuckness using both raw cosine similarity and corpus-mean-centered cosine."""
+        if not current_vec or not previous_vec or len(current_vec) != len(previous_vec):
+            return (False, 0.0, 0.0)
+
+        raw_sim = cosine_similarity(current_vec, previous_vec)
+        mean_vec = self.get_corpus_mean(zone)
+        if mean_vec is None or len(mean_vec) != len(current_vec):
+            return (raw_sim >= raw_threshold, raw_sim, raw_sim)
+
+        ca = subtract_vectors(current_vec, mean_vec)
+        cb = subtract_vectors(previous_vec, mean_vec)
+        na = math.sqrt(sum(x * x for x in ca))
+        nb = math.sqrt(sum(x * x for x in cb))
+        if na <= 1e-6 and nb <= 1e-6:
+            # Both states coincide with the corpus mean within float32 precision (zero residual change).
+            return (raw_sim >= raw_threshold, raw_sim, 0.0)
+
+        centered_sim = cosine_similarity(ca, cb)
+        is_stuck = (raw_sim >= raw_threshold) and (centered_sim >= centered_threshold)
+        return (is_stuck, raw_sim, centered_sim)
+
 
 __all__ = [
     "GeminiEmbedding2Memory",
     "SimilarMatch",
+    "TransitionMatch",
+    "centered_cosine_similarity",
+    "compute_state_delta",
     "cosine_similarity",
+    "is_quota_or_transient_error",
+    "normalize_vector",
+    "subtract_vectors",
 ]

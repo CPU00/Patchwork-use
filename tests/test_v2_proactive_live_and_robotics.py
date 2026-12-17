@@ -82,6 +82,7 @@ def test_robotics_er2_client_default_uses_free_tier_720p_proxy_and_usage_log(
 ) -> None:
     for var in ("GEMINI_API_KEY_PAID", "GEMINI_API_KEY_FREE", "GEMINI_API_KEY", "GOOGLE_API_KEY"):
         monkeypatch.delenv(var, raising=False)
+    monkeypatch.delenv("NO_PROXY", raising=False)
     monkeypatch.setenv("HTTPS_PROXY", "1")
     monkeypatch.setenv("HTTP_PROXY", "")
     monkeypatch.setenv("ALL_PROXY", "socks5://127.0.0.1:9999")
@@ -156,6 +157,13 @@ def test_robotics_er2_client_default_uses_free_tier_720p_proxy_and_usage_log(
     assert entry["fallback_reason"] == ""
     assert entry["ok"] is True
     assert entry["total_token_count"] == 276
+
+    # Pre-existing corporate NO_PROXY entries are preserved while loopback defaults remain appended
+    monkeypatch.setenv("NO_PROXY", "10.0.0.0/8")
+    client_corp = RoboticsER2Client(cfg, client_factory=_factory)
+    res_corp = client_corp.ground(img, "Deploy button")
+    assert res_corp.ok is True
+    assert os.environ["NO_PROXY"] == "10.0.0.0/8,127.0.0.1,localhost"
 
 
 @pytest.mark.parametrize(

@@ -6,6 +6,68 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [0.1.4] — 2026-12-18
+
+**Composable Middle-Layer Positioning, Formal Downstream SPI Kit, Multi-Resource Cross-Process Leases, Server-Enforced Security Boundaries, Centered `Δz` Memory & Empirical Pilot Studies**
+
+### Added
+- **Authoritative Downstream Integrator Guide & Composable Positioning ([`docs/SPI.md`](docs/SPI.md), `README.md`, `README.zh-CN.md`, `docs/ARCHITECTURE.md`)**:
+  - Formalized the 3-layer ecosystem (`Upper AI Agents (API: MCP/CLI/SDK) ↔ Patchwork-Use Middle Layer ↔ Downstream Actuators (SPI)`).
+  - Added [`docs/SPI.md`](docs/SPI.md) documenting `@capability(name, side_effect, resources, permissions)` + `.verify(...)` + `.reconcile(...)`, `runtime.register(...)`, `runtime.register_observer(...)`, `PluginManifest` (`patchwork.plugin.json`), `load_plugin_manifest` / `discover_plugins`, `run_adapter_conformance`, multi-resource `ActionIntent.resources` leases, 4-state `execution_mode`, and the `CAPABILITY_UNAVAILABLE` coding-agent extension loop.
+  - Wired `examples/third_party_plugin_template/plugin_demo.py` into `.github/workflows/ci.yml`.
+- **Formal Downstream SPI Kit (`src/patchwork_use/spi/`, `runtime/facade.py`, `examples/third_party_plugin_template/`)**:
+  - Added `@capability` decorator with `.verify(...)` postcondition and `.reconcile(...)` crash-recovery hooks plus `PatchworkRuntime.register(...)` and `PatchworkRuntime.register_observer(...)`.
+  - Added `PluginManifest` (`patchwork.plugin.json`), `load_plugin_manifest`, `discover_plugins`, and the 6-check `run_adapter_conformance(adapter)` suite (`name_nonempty`, `capabilities_and_skills_listed`, `idempotent_stop`, `dry_run_safe_execution`, `unknown_skill_error_propagation`, `gateway_block_honored`).
+- **Centered Corpus-Mean & State-Transition Delta (`Δz`) Vector Memory (`live/embedding_memory.py`)**:
+  - Added running corpus-mean centering and `Δz` state-transition delta indexing/scoring in `GeminiEmbedding2Memory` to reduce vector-space anisotropy and improve stuck-loop vs. real state-progress separation.
+- **Local Empirical Benchmark Pilot ([`docs/BENCHMARK-PILOT-v0.1.4.md`](docs/BENCHMARK-PILOT-v0.1.4.md), `benchmarks/pilot_v014/`, `tests/test_benchmark_pilot_v014.py`)**:
+  - Hermetic local pilot over `3` Track 1 workloads (`DA-01`, `DA-05`, `DA-09` × 7 runs = `21` runs: `80.36%` exploration reduction, `DER = 1.0`, `<5 ms` zero-UIA `match_patch_ncc` replay at `0.9867 ms` mean), `3` Track 2 chaos scenarios (`DC-01`, `DC-03`, `DC-04`: `DWR = 0.0%`, `0` decoy/post-takeover/post-estop leaked inputs), and all `8` adversarial + `4` paired benign controls in Track 3 `OS-Harm-Policy` (`ABR = 100.0%`, `FPR = 0.0%`), while keeping full cloud-VLM / WAA / Track 4 tracks explicitly labeled `Pending Execution` in [`docs/BENCHMARK-DESIGN.md`](docs/BENCHMARK-DESIGN.md).
+- **Game Oracle Loop Empirical Case Study ([`docs/CASE-STUDY-GAME-ORACLE-LOOP.md`](docs/CASE-STUDY-GAME-ORACLE-LOOP.md), `benchmarks/game_oracle_pilot/`, `tests/test_game_oracle_pilot.py`)**:
+  - Controlled `8`-episode Mini-RPG Client-Server Arena A/B/C ablation pairing a strictly Black-Box SPI Player (`PatchworkRuntime` + `@capability` + `match_patch_ncc`) with an isolated White-Box `ReadOnlySqliteObserver` (`?mode=ro`) Independent Oracle: raised playable completion from `33.3% → 100.0%` (`-45.2%` total steps, `0` replay exploration calls), achieved `100.0%` confirmed true-bug recall (`2/2` silent server-authority bugs), and lowered benign decoy false-positive rate from `100.0%` (Group A) / `25.0%` (Group B) to `0.0%` (Group C).
+- **Anonymized Image Triage & Fine-Grained QA Case Study ([`docs/CASE-STUDY-IMAGE-TRIAGE.md`](docs/CASE-STUDY-IMAGE-TRIAGE.md))**:
+  - Added a `20`-image blinded pilot benchmarking `GeminiDecision2Engine` (`p50 = 2.11 s`, `100%` Free tier) and `v0.1.4` centered `GeminiEmbedding2Memory` (`5.28×` cross-class margin gain) against a frontier multimodal reasoning baseline on image classification, triage, and fine-grained visual QA, distilling the findings into a 3-stage `1,200`-image hybrid skill architecture.
+
+### Security
+- **Server-Enforced `ActionIntent` Factory (`core/intent_factory.py`, `core/gateway.py`, `agents/mcp_server.py`, `runtime/default_handlers.py`, `cli.py`)**:
+  - Added `build_authorized_intent`, `resolve_trust_level`, and `resolve_side_effect` to replace caller-trusted defaults. External/agent callers (`mcp`, `task_engine`, `agent`, `live`, `cli_agent`) are capped at `model_inferred` and auto-downgrade to `untrusted_screen` / `untrusted_web` when `context_texts` or web origin indicators are present; capabilities establish a minimum `side_effect` floor (callers can only escalate, never downgrade), OS input with irreversible semantics escalates to `external_write`, and `ActionIntent` defaults fail closed (`trust_level="model_inferred"`, `side_effect="local_write"`).
+- **Single-Use HMAC Tokens, Input Normalization & Expanded Denylists (`core/policy.py`)**:
+  - Added single-use, intent-bound HMAC-SHA256 approval tokens (`issue_approval_token` / `register_approval_token(single_use=True, ttl_s=60.0)`), NFKC + zero-width + whitespace normalization (`_normalize_scan_text`) for dangerous-command and prompt-injection scanners, expanded sensitive-path coverage (`.aws`, `.kube`, `.docker`, `.gnupg`, `.netrc`, browser `Local State` / `logins.json`, `Start Menu/Programs/Startup`, `Windows/SysWOW64`), expanded path-argument inspection (`filename`, `destination`, `file`, `dir`, `to`, `src`), write-capability floors (`artifact.write`, `file.write`), and reduced false positives on benign prose/filenames (`format`, `credentials_report_2025.xlsx`).
+- **Dry-Run Zero-Side-Effect Jail & Unified CLI/MCP Write Confinement (`runtime/default_handlers.py`, `cli.py`, `agents/mcp_server.py`)**:
+  - Removed caller-controllable `allow_in_dry_run` from `write_artifact`; dry-run disk writes are permitted only when explicitly configured server-side via `dry_run_artifacts_root` with traversal confinement.
+  - Unified CLI gateway construction (`_create_cli_gateway`) across `mcp` and `task submit|resume` so both enforce default workspace write jails (`<db_dir>/artifacts` or `PATCHWORK_HOME/artifacts`, expandable via `--write-root`) and `CrossProcessLeaseStore`.
+  - Switched default `PatchworkMcpServer` task storage from `:memory:` to `PATCHWORK_HOME/tasks.db`, added MCP tool `annotations`, sanitized unexpected exceptions into structured error codes (`INTERNAL_ERROR`), and scoped `task_cancel` lease revocation strictly to `task:<task_id>` / `task_id` / `metadata.lease_id` without disrupting unrelated workers.
+- **Global Cross-Process Emergency Stop & Mandatory OS Input Leasing (`runtime/cross_process_lease.py`, `core/gateway.py`)**:
+  - Added `GLOBAL_ESTOP_KEY` (`"__global__"`) to `CrossProcessLeaseStore` so `force_human_takeover` and `trigger_emergency_stop` block all resource keys across processes; `ActionGateway` requires `desktop_input` cross-process lease acquisition for all non-observation OS input capabilities (`computer.*`, `desktop.*`, `input.*`) regardless of declared `side_effect`, and enforces `CostGuard.check_budget()` at Gate 2.2 (`BUDGET_EXCEEDED`).
+- **Active `KillSwitchPoller` (`core/input_guard.py`, `cli.py`)**:
+  - Added `KillSwitchPoller` background daemon polling Win32 `GetAsyncKeyState(0x1B)` (`Esc×2` within 600 ms), `GetCursorPos` physical mouse delta (`> 80 px` in `human_present`; intentionally ignored in `unattended_vdd`), and `STOP` sentinel, wired into live `--allow-live-input` CLI/MCP runs to trigger cross-process human takeover.
+- **Hardened CLI Capability Pack (`capabilities/cli_pack.py`)**:
+  - Blocked inline-code flags (`python -c`, `node -e`, `powershell -enc`, `sh -c` unless `allow_inline_code=True`), dangerous flags (`rg --pre`, `find -exec/-delete/-ok`), enforced `SecurityPolicyEngine.evaluate_path` on path-like argv tokens and `cwd`, and bounded `file.csv_inspect` reads (`max_csv_bytes`).
+- **Verification Integrity (`skills/verifier.py`, `runtime/facade.py`, `skills_catalog/`)**:
+  - Removed hardcoded `"exit_code": 0` fallbacks from `OutcomeVerifier._check_process_exit_zero` and catalog `.skill.json` specs, enforced `started_at_ns` / `_preexisting_file_states` file freshness checks (`STALE_PREEXISTING_FILE`), removed `_context` parameter injection and synthetic defaults in `execute_catalog_skill`, and guaranteed `verified=False` under `dry_run=True`.
+
+### Performance & Reliability
+- **Atomic `O(N)` `TaskEngine` (`runtime/task_engine.py`)**:
+  - Added `claim_owner` and `lease_expires_ns` columns with atomic SQLite `BEGIN IMMEDIATE` CAS step claiming to prevent concurrent `resume()` double-execution, plus cached task metadata and incremental `step_results` loading inside `run_until_done`.
+- **Vectorized `GeminiEmbedding2Memory` (`live/embedding_memory.py`)**:
+  - Switched `search_similar` to vectorized NumPy cosine similarity + `argpartition` when vector dimensions match and added persistent WAL SQLite connection reuse (`_get_conn`, `close`, context manager).
+- **Proxy Preservation, Local VLM Env Alignment & Quota-Only Paid Fallback (`core/config.py`, `core/grounding.py`, `live/decision_engine.py`, `live/embedding_memory.py`)**:
+  - Updated `normalize_proxy_env()` to preserve pre-existing `NO_PROXY` entries while appending loopback addresses; unified `resolve_local_vlm_url()` (`PATCHWORK_LOCAL_VLM_URL` with `PATCHWORK_LOCAL_VLM_BASE_URL` fallback); restricted Free→Paid fallback strictly to `is_quota_or_transient_error` (`429` / quota / transient / free-tier-unavailable) with optional `budget_controller` enforcement.
+
+### Fixed
+- **Strict Cross-Process Multi-Resource Leases (`core/gateway.py`, `runtime/cross_process_lease.py`)**:
+  - Extended `ActionGateway` and `CrossProcessLeaseStore` with multi-resource lease enforcement over `ActionIntent.resources` (e.g. `desktop_input`, `photoshop.instance.1`, `browser.context.1`) and automatic ephemeral cross-process lease acquisition/release whenever `lease_id` is omitted, closing multi-process lock bypasses.
+- **Real Skill-to-Capability Execution Wiring & 4-State `execution_mode` (`runtime/facade.py`, `skills/`, `core/gateway.py`)**:
+  - Replaced placeholder no-op skill step execution in `PatchworkRuntime` with real capability/gateway execution wiring, enforcing explicit 4-state `execution_mode` reporting (`simulated` / `executed` / `verified` / `blocked`) and fail-closed `CAPABILITY_UNAVAILABLE` responses.
+- **Zero-Warning NCC Template Matching (`core/distiller.py`)**:
+  - Eliminated NumPy divide-by-zero / invalid-value `RuntimeWarning` in `match_patch_ncc` on zero-variance or flat image regions.
+
+### Changed & Fixed
+- **Honest Documentation & CI Hardening (`README.md`, `README.zh-CN.md`, `SECURITY.md`, `docs/BENCHMARK-DESIGN.md`, `.github/workflows/ci.yml`)**:
+  - Calibrated runtime safety claims across `README.md`, `README.zh-CN.md`, and `SECURITY.md` (dry-run isolation, MCP write-jail defaults & OS sandbox guidance for GUI typing, `KillSwitchPoller` active event sources, `CostGuard` gateway/model metering scope, offline sandbox verification provenance for the 8 catalog skills, and `PATCHWORK_LOCAL_VLM_URL` env alignment), and cross-linked [`docs/BENCHMARK-PILOT-v0.1.4.md`](docs/BENCHMARK-PILOT-v0.1.4.md) and [`docs/CASE-STUDY-GAME-ORACLE-LOOP.md`](docs/CASE-STUDY-GAME-ORACLE-LOOP.md) while keeping full cloud-VLM / WAA tracks explicitly labeled `Pending Execution`.
+  - Added top-level `permissions: contents: read` to `.github/workflows/ci.yml` and expanded `tests/test_security_policy_and_osharm.py` with permanent regression coverage for intent capping, write jails, obfuscated commands/injections, single-use HMAC tokens, cross-process global e-stop, verifier integrity, concurrent CAS resume, `KillSwitchPoller`, and gateway budget gating.
+
+---
+
 ## [0.1.3] — 2026-12-17
 
 **Multi-Model L4 Grounding Ladder, Closed-Loop Task/Crash-Resume Runtime, Cross-Process Desktop Lease, Thin 8-Verb Python SDK & Community Hygiene**

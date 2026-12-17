@@ -17,8 +17,8 @@ import uuid
 
 from ..adapters.base import SkillAdapter
 from ..capabilities.cli_pack import CliCapabilityAdapter
-from ..core.gateway import ActionGateway, ActionIntent
-from ..core.policy import ActionSideEffect, TrustLevel
+from ..core.gateway import ActionGateway
+from ..core.intent_factory import build_authorized_intent
 from ..core.protocol import ActionSpec
 from ..skills.schema import ConditionSpec
 from ..skills.verifier import OutcomeVerifier
@@ -26,25 +26,6 @@ from .task_engine import ReconcileOutcome, StepSpec, TaskEngine
 
 _ALLOWED_EXECUTE_ACTIONS: frozenset[str] = frozenset(
     {"click", "key", "drag", "scroll", "type_text", "key_chord"}
-)
-_VALID_TRUST_LEVELS: frozenset[str] = frozenset(
-    {
-        "system",
-        "user",
-        "verified_skill",
-        "model_inferred",
-        "untrusted_screen",
-        "untrusted_web",
-    }
-)
-_VALID_POLICY_SIDE_EFFECTS: frozenset[str] = frozenset(
-    {
-        "read_only",
-        "local_write",
-        "external_write",
-        "system_exec",
-        "credential_access",
-    }
 )
 
 
@@ -64,20 +45,6 @@ def parse_condition_specs(raw_conditions: Any) -> list[ConditionSpec]:
                 extra_params = {k: v for k, v in item.items() if k != "kind"}
                 out.append(ConditionSpec.from_dict({"kind": kind, "params": extra_params}))
     return out
-
-
-def _parse_trust_level(raw: Any, default: TrustLevel = "system") -> TrustLevel:
-    val = str(raw).strip() if raw is not None else default
-    if val not in _VALID_TRUST_LEVELS:
-        raise RuntimeError(f"INVALID_TRUST_LEVEL:{val}")
-    return cast(TrustLevel, val)
-
-
-def _parse_side_effect(raw: Any, default: ActionSideEffect = "read_only") -> ActionSideEffect:
-    val = str(raw).strip() if raw is not None else default
-    if val not in _VALID_POLICY_SIDE_EFFECTS:
-        raise RuntimeError(f"INVALID_SIDE_EFFECT:{val}")
-    return cast(ActionSideEffect, val)
 
 
 def _parse_context_texts(raw: Any) -> list[str]:
@@ -105,6 +72,7 @@ def bind_default_task_handlers(
     outcome_verifier: OutcomeVerifier | None = None,
     dry_run: bool = True,
     cli_adapter: CliCapabilityAdapter | None = None,
+    dry_run_artifacts_root: Path | None = None,
     overwrite: bool = False,
 ) -> list[str]:
     """Register standard closed-loop handlers, reconcilers, and verifiers on ``engine``.
@@ -120,17 +88,24 @@ def bind_default_task_handlers(
     )
     registered: list[str] = []
 
+    def _has_registered(public_method: str, private_attr: str, name: str) -> bool:
+        fn = getattr(engine, public_method, None)
+        if callable(fn):
+            return bool(fn(name))
+        mapping = getattr(engine, private_attr, None)
+        return isinstance(mapping, dict) and name in mapping
+
     def _register_handler(name: str, fn: Any) -> None:
-        if overwrite or name not in engine._handlers:
+        if overwrite or not _has_registered("has_handler", "_handlers", name):
             engine.register_handler(name, fn)
             registered.append(name)
 
     def _register_reconciler(name: str, fn: Any) -> None:
-        if overwrite or name not in engine._reconcilers:
+        if overwrite or not _has_registered("has_reconciler", "_reconcilers", name):
             engine.register_reconciler(name, fn)
 
     def _register_verifier(name: str, fn: Any) -> None:
-        if overwrite or name not in engine._verifiers:
+        if overwrite or not _has_registered("has_verifier", "_verifiers", name):
             engine.register_verifier(name, fn)
 
     def _handle_computer_observe(_step: StepSpec, _ctx: dict[str, Any]) -> dict[str, Any]:
@@ -152,42 +127,42 @@ def bind_default_task_handlers(
         action_params: dict[str, Any] = (
             dict(raw_action_params) if isinstance(raw_action_params, dict) else {}
         )
-        trust_level = _parse_trust_level(params.get("trust_level"), "system")
-        default_se: ActionSideEffect = cast(
-            ActionSideEffect,
-            step.side_effect if step.side_effect in _VALID_POLICY_SIDE_EFFECTS else "read_only",
+        raw_trust = params.get("trust_level")
+        raw_se = (
+            params.get("side_effect")
+            if params.get("side_effect") is not None
+            else (step.side_effect if step.side_effect != "read_only" else None)
         )
-        side_effect = _parse_side_effect(params.get("side_effect"), default_se)
         approval_token_val = params.get("approval_token")
         approval_token = str(approval_token_val) if approval_token_val is not None else None
         context_texts = _parse_context_texts(params.get("context_texts"))
         step_dry_run = params.get("dry_run")
         intent_dry_run: bool | None = True if (dry_run or bool(step_dry_run)) else None
 
-        intent = ActionIntent(
+        intent = build_authorized_intent(
             action_id=str(params.get("action_id") or f"step_{step.step_id}_{uuid.uuid4().hex[:8]}"),
             source="task_engine",
             capability=f"computer.{action}",
             target=str(params.get("target", "")),
             arguments=action_params,
-            observed_revision=(
-                int(params["observed_revision"]) if params.get("observed_revision") is not None else None
-            ),
+            raw_trust_level=str(raw_trust) if raw_trust is not None else None,
+            raw_side_effect=str(raw_se) if raw_se is not None else None,
+            approval_token=approval_token,
+            context_texts=context_texts,
+            dry_run=intent_dry_run,
             lease_id=str(params["lease_id"]) if params.get("lease_id") is not None else None,
             lease_epoch=(
                 int(params["lease_epoch"]) if params.get("lease_epoch") is not None else None
             ),
-            expected_hwnd=(
-                int(params["expected_hwnd"]) if params.get("expected_hwnd") is not None else None
+            observed_revision=(
+                int(params["observed_revision"]) if params.get("observed_revision") is not None else None
             ),
-            dry_run=intent_dry_run,
             max_revision_skew=(
                 int(params["max_revision_skew"]) if params.get("max_revision_skew") is not None else None
             ),
-            trust_level=trust_level,
-            side_effect=side_effect,
-            approval_token=approval_token,
-            context_texts=context_texts,
+            expected_hwnd=(
+                int(params["expected_hwnd"]) if params.get("expected_hwnd") is not None else None
+            ),
             structured_box_norm=_parse_norm_box(params.get("structured_box_norm")),
             visual_box_norm=_parse_norm_box(params.get("visual_box_norm")),
         )
@@ -227,24 +202,29 @@ def bind_default_task_handlers(
         skill_params: dict[str, Any] = (
             dict(raw_skill_params) if isinstance(raw_skill_params, dict) else {}
         )
-        trust_level = _parse_trust_level(params.get("trust_level"), "system")
-        default_se: ActionSideEffect = cast(
-            ActionSideEffect,
-            step.side_effect if step.side_effect in _VALID_POLICY_SIDE_EFFECTS else "read_only",
+        raw_trust = params.get("trust_level")
+        raw_se = (
+            params.get("side_effect")
+            if params.get("side_effect") is not None
+            else (step.side_effect if step.side_effect != "read_only" else None)
         )
-        side_effect = _parse_side_effect(params.get("side_effect"), default_se)
         approval_token_val = params.get("approval_token")
         approval_token = str(approval_token_val) if approval_token_val is not None else None
         context_texts = _parse_context_texts(params.get("context_texts"))
         step_dry_run = params.get("dry_run")
         intent_dry_run: bool | None = True if (dry_run or bool(step_dry_run)) else None
 
-        intent = ActionIntent(
+        intent = build_authorized_intent(
             action_id=str(params.get("action_id") or f"skill_{step.step_id}_{uuid.uuid4().hex[:8]}"),
             source="task_engine",
             capability="skill.run",
             target=skill_id,
             arguments=skill_params,
+            raw_trust_level=str(raw_trust) if raw_trust is not None else None,
+            raw_side_effect=str(raw_se) if raw_se is not None else None,
+            approval_token=approval_token,
+            context_texts=context_texts,
+            dry_run=intent_dry_run,
             lease_id=str(params["lease_id"]) if params.get("lease_id") is not None else None,
             lease_epoch=(
                 int(params["lease_epoch"]) if params.get("lease_epoch") is not None else None
@@ -252,11 +232,6 @@ def bind_default_task_handlers(
             expected_hwnd=(
                 int(params["expected_hwnd"]) if params.get("expected_hwnd") is not None else None
             ),
-            dry_run=intent_dry_run,
-            trust_level=trust_level,
-            side_effect=side_effect,
-            approval_token=approval_token,
-            context_texts=context_texts,
         )
 
         def _exec() -> dict[str, Any]:
@@ -288,7 +263,8 @@ def bind_default_task_handlers(
         extra_args = params.get("args")
         eff_dry_run = bool(dry_run or gateway.dry_run or params.get("dry_run", False))
 
-        trust_level = _parse_trust_level(params.get("trust_level"), "system")
+        raw_trust = params.get("trust_level")
+        raw_se = params.get("side_effect")
         approval_token_val = params.get("approval_token")
         approval_token = str(approval_token_val) if approval_token_val is not None else None
         context_texts = _parse_context_texts(params.get("context_texts"))
@@ -301,21 +277,21 @@ def bind_default_task_handlers(
         if params.get("timeout_s") is not None:
             cli_opts["timeout_s"] = params["timeout_s"]
 
-        intent = ActionIntent(
+        intent = build_authorized_intent(
             action_id=str(params.get("action_id") or f"cli_{step.step_id}_{uuid.uuid4().hex[:8]}"),
             source="task_engine",
             capability="terminal.run",
             target=str(cmd or ""),
             arguments=cli_opts,
+            raw_trust_level=str(raw_trust) if raw_trust is not None else None,
+            raw_side_effect=str(raw_se) if raw_se is not None else "system_exec",
+            approval_token=approval_token,
+            context_texts=context_texts,
+            dry_run=True if eff_dry_run else None,
             lease_id=str(params["lease_id"]) if params.get("lease_id") is not None else None,
             lease_epoch=(
                 int(params["lease_epoch"]) if params.get("lease_epoch") is not None else None
             ),
-            dry_run=True if eff_dry_run else None,
-            trust_level=trust_level,
-            side_effect="system_exec",
-            approval_token=approval_token,
-            context_texts=context_texts,
         )
 
         def _exec() -> dict[str, Any]:
@@ -369,15 +345,13 @@ def bind_default_task_handlers(
             raise RuntimeError("MISSING_ARTIFACT_PATH")
         content = str(params.get("content", ""))
         encoding = str(params.get("encoding", "utf-8"))
-        allow_in_dry_run = bool(params.get("allow_in_dry_run", False))
 
-        trust_level = _parse_trust_level(params.get("trust_level"), "system")
-        default_se: ActionSideEffect = (
-            cast(ActionSideEffect, step.side_effect)
-            if step.side_effect in ("local_write", "external_write")
-            else "local_write"
+        raw_trust = params.get("trust_level")
+        raw_se = (
+            params.get("side_effect")
+            if params.get("side_effect") is not None
+            else (step.side_effect if step.side_effect in ("local_write", "external_write") else None)
         )
-        side_effect = _parse_side_effect(params.get("side_effect"), default_se)
         approval_token_val = params.get("approval_token")
         approval_token = str(approval_token_val) if approval_token_val is not None else None
         context_texts = _parse_context_texts(params.get("context_texts"))
@@ -398,21 +372,21 @@ def bind_default_task_handlers(
                 "sha256": hashlib.sha256(data).hexdigest(),
             }
 
-        intent = ActionIntent(
+        intent = build_authorized_intent(
             action_id=str(params.get("action_id") or f"art_{step.step_id}_{uuid.uuid4().hex[:8]}"),
             source="task_engine",
             capability="artifact.write",
             target=raw_path,
             arguments={"path": raw_path, "bytes": len(content.encode(encoding))},
+            raw_trust_level=str(raw_trust) if raw_trust is not None else None,
+            raw_side_effect=str(raw_se) if raw_se is not None else None,
+            approval_token=approval_token,
+            context_texts=context_texts,
+            dry_run=intent_dry_run,
             lease_id=str(params["lease_id"]) if params.get("lease_id") is not None else None,
             lease_epoch=(
                 int(params["lease_epoch"]) if params.get("lease_epoch") is not None else None
             ),
-            dry_run=intent_dry_run,
-            trust_level=trust_level,
-            side_effect=side_effect,
-            approval_token=approval_token,
-            context_texts=context_texts,
         )
 
         decision = gateway.dispatch(intent, _write_now)
@@ -425,12 +399,23 @@ def bind_default_task_handlers(
             out["action_id"] = decision.action_id
             return out
 
-        if allow_in_dry_run:
-            out = _write_now()
-            out["dry_run"] = True
-            out["allow_in_dry_run"] = True
-            out["action_id"] = decision.action_id
-            return out
+        if dry_run_artifacts_root is not None and ".." not in target_path.parts:
+            try:
+                resolved_root = Path(dry_run_artifacts_root).resolve()
+                resolved_target = target_path.resolve()
+            except OSError:
+                resolved_root = None
+                resolved_target = None
+            if (
+                resolved_root is not None
+                and resolved_target is not None
+                and resolved_target.is_relative_to(resolved_root)
+            ):
+                out = _write_now()
+                out["dry_run"] = True
+                out["dry_run_artifacts_root"] = str(resolved_root)
+                out["action_id"] = decision.action_id
+                return out
 
         return {
             "ok": True,

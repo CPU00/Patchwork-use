@@ -51,10 +51,11 @@ DEFAULT_VDD_WORK_ROOT: Path | None = _default_vdd_root()
 def normalize_proxy_env(default_proxy: str | None = None) -> dict[str, str]:
     """Normalize HTTP/HTTPS proxy env vars for ``google-genai`` SDK calls.
 
-    - Strips broken ``"1"`` sentinel values from ``HTTPS_PROXY`` / ``HTTP_PROXY``.
+    - Strips broken ``"1"`` sentinels and unsupported ``socks*`` URIs from ``ALL_PROXY``.
     - Only populates ``HTTPS_PROXY`` / ``HTTP_PROXY`` when ``default_proxy`` or
       ``PATCHWORK_PROXY_URL`` is explicitly configured.
-    - Clears ``ALL_PROXY`` and sets ``NO_PROXY=127.0.0.1,localhost``.
+    - Preserves non-SOCKS ``ALL_PROXY`` and pre-existing ``NO_PROXY`` entries while
+      ensuring loopback defaults (``127.0.0.1,localhost``) are present in ``NO_PROXY``.
     """
     configured = (
         default_proxy.strip()
@@ -71,14 +72,51 @@ def normalize_proxy_env(default_proxy: str | None = None) -> dict[str, str]:
         elif not val and configured:
             os.environ[key] = configured
 
-    os.environ["ALL_PROXY"] = ""
-    os.environ["NO_PROXY"] = "127.0.0.1,localhost"
+    all_val = os.environ.get("ALL_PROXY", "").strip()
+    if all_val == "1" or all_val.lower().startswith("socks"):
+        os.environ["ALL_PROXY"] = ""
+
+    existing_no_proxy = os.environ.get("NO_PROXY", "").strip()
+    if not existing_no_proxy:
+        os.environ["NO_PROXY"] = "127.0.0.1,localhost"
+    else:
+        parts = [part.strip() for part in existing_no_proxy.split(",") if part.strip()]
+        seen = {part.lower() for part in parts}
+        changed = False
+        for loopback in ("127.0.0.1", "localhost"):
+            if loopback not in seen:
+                parts.append(loopback)
+                seen.add(loopback)
+                changed = True
+        if changed:
+            os.environ["NO_PROXY"] = ",".join(parts)
+
     return {
         "HTTPS_PROXY": os.environ.get("HTTPS_PROXY", ""),
         "HTTP_PROXY": os.environ.get("HTTP_PROXY", ""),
         "ALL_PROXY": os.environ.get("ALL_PROXY", ""),
         "NO_PROXY": os.environ.get("NO_PROXY", ""),
     }
+
+
+def resolve_local_vlm_url(
+    default: str | None = None,
+    env_file: Path | None = None,
+) -> str | None:
+    """Resolve the local VLM server URL from ``PATCHWORK_LOCAL_VLM_URL`` then ``PATCHWORK_LOCAL_VLM_BASE_URL``."""
+    for env_var in ("PATCHWORK_LOCAL_VLM_URL", "PATCHWORK_LOCAL_VLM_BASE_URL"):
+        direct = os.environ.get(env_var, "").strip()
+        if direct:
+            return direct
+    if env_file is not None:
+        file_vals = load_dotenv_file(env_file)
+        for env_var in ("PATCHWORK_LOCAL_VLM_URL", "PATCHWORK_LOCAL_VLM_BASE_URL"):
+            from_file = file_vals.get(env_var, "").strip()
+            if from_file:
+                return from_file
+    if isinstance(default, str) and default.strip():
+        return default.strip()
+    return None
 
 
 def mask_key(key: str) -> str:
@@ -266,4 +304,5 @@ __all__ = [
     "mask_key",
     "normalize_proxy_env",
     "resolve_api_key",
+    "resolve_local_vlm_url",
 ]

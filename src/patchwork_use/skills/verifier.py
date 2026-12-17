@@ -55,13 +55,13 @@ class OutcomeVerifier:
         kind = condition.kind
 
         if kind == "file_exists":
-            return self._check_file_exists(cfg)
+            return self._check_file_exists(cfg, ctx)
         if kind == "file_nonempty":
-            return self._check_file_nonempty(cfg)
+            return self._check_file_nonempty(cfg, ctx)
         if kind == "json_valid":
-            return self._check_json_valid(cfg)
+            return self._check_json_valid(cfg, ctx)
         if kind == "csv_columns":
-            return self._check_csv_columns(cfg)
+            return self._check_csv_columns(cfg, ctx)
         if kind == "window_title_contains":
             return self._check_window_title_contains(cfg, ctx)
         if kind == "dom_selector_visible":
@@ -100,20 +100,114 @@ class OutcomeVerifier:
             summary = f"{passed}/{total} outcome checks passed; failed: {failed_kinds}."
         return OutcomeVerificationReport(ok=ok, checks=checks, summary=summary)
 
-    def _check_file_exists(self, cfg: dict[str, Any]) -> VerificationCheckResult:
+    @staticmethod
+    def _extract_started_at_ns(ctx: dict[str, Any] | None) -> int | None:
+        if not ctx:
+            return None
+        raw_ns = ctx.get("started_at_ns")
+        if raw_ns is not None and isinstance(raw_ns, (int, float)) and not isinstance(raw_ns, bool):
+            return int(raw_ns)
+        raw_s = ctx.get("started_at")
+        if raw_s is not None and isinstance(raw_s, (int, float)) and not isinstance(raw_s, bool):
+            return int(float(raw_s) * 1_000_000_000)
+        return None
+
+    def _check_file_freshness(
+        self,
+        kind: str,
+        p: Path,
+        ctx: dict[str, Any] | None,
+    ) -> VerificationCheckResult | None:
+        started_at_ns = self._extract_started_at_ns(ctx)
+        if started_at_ns is None:
+            return None
+        try:
+            st = p.stat()
+        except OSError as exc:
+            return VerificationCheckResult(
+                kind=kind,
+                ok=False,
+                detail=f"Failed to stat file {p}: {exc}",
+                evidence={"path": str(p), "error": str(exc)},
+            )
+        pre_states = ctx.get("_preexisting_file_states") if ctx else None
+        if isinstance(pre_states, dict):
+            p_key = str(p.resolve(strict=False))
+            if p_key in pre_states:
+                prev = pre_states[p_key]
+                if prev is None:
+                    # File did not exist at step start, so it was created during execution.
+                    return None
+                if isinstance(prev, tuple) and len(prev) == 2:
+                    prev_mtime_ns, prev_size = prev
+                    if (int(st.st_mtime_ns), int(st.st_size)) == (int(prev_mtime_ns), int(prev_size)):
+                        return VerificationCheckResult(
+                            kind=kind,
+                            ok=False,
+                            detail=(
+                                f"STALE_PREEXISTING_FILE: {p} predates step start "
+                                f"(mtime_ns={st.st_mtime_ns}, started_at_ns={started_at_ns})."
+                            ),
+                            evidence={
+                                "path": str(p),
+                                "exists": True,
+                                "mtime_ns": int(st.st_mtime_ns),
+                                "started_at_ns": started_at_ns,
+                                "error": "STALE_PREEXISTING_FILE",
+                            },
+                        )
+                    if int(st.st_mtime_ns) > int(prev_mtime_ns) or int(st.st_size) != int(prev_size):
+                        return None
+        if int(st.st_mtime_ns) < started_at_ns:
+            return VerificationCheckResult(
+                kind=kind,
+                ok=False,
+                detail=(
+                    f"STALE_PREEXISTING_FILE: {p} predates step start "
+                    f"(mtime_ns={st.st_mtime_ns} < started_at_ns={started_at_ns})."
+                ),
+                evidence={
+                    "path": str(p),
+                    "exists": True,
+                    "mtime_ns": int(st.st_mtime_ns),
+                    "started_at_ns": started_at_ns,
+                    "error": "STALE_PREEXISTING_FILE",
+                },
+            )
+        return None
+
+    def _check_file_exists(
+        self,
+        cfg: dict[str, Any],
+        ctx: dict[str, Any] | None = None,
+    ) -> VerificationCheckResult:
         raw_path = str(cfg.get("path", "")).strip()
         if not raw_path:
             return VerificationCheckResult(kind="file_exists", ok=False, detail="Missing 'path' parameter.")
         p = Path(raw_path)
         exists = p.is_file()
+        if not exists:
+            return VerificationCheckResult(
+                kind="file_exists",
+                ok=False,
+                detail=f"File not found: {p}",
+                evidence={"path": str(p), "exists": False},
+            )
+        stale = self._check_file_freshness("file_exists", p, ctx)
+        if stale is not None:
+            return stale
         return VerificationCheckResult(
             kind="file_exists",
-            ok=exists,
-            detail=f"File exists: {p}" if exists else f"File not found: {p}",
-            evidence={"path": str(p), "exists": exists},
+            ok=True,
+            detail=f"File exists: {p}",
+            evidence={"path": str(p), "exists": True},
         )
 
-    def _check_file_nonempty(self, cfg: dict[str, Any]) -> VerificationCheckResult:
+    def _check_file_nonempty(
+        self,
+        cfg: dict[str, Any],
+        ctx: dict[str, Any] | None = None,
+    ) -> VerificationCheckResult:
         raw_path = str(cfg.get("path", "")).strip()
         min_bytes = max(1, int(cfg.get("min_bytes", 1)))
         if not raw_path:
@@ -126,6 +220,9 @@ class OutcomeVerifier:
                 detail=f"File not found: {p}",
                 evidence={"path": str(p), "exists": False, "size_bytes": 0, "min_bytes": min_bytes},
             )
+        stale = self._check_file_freshness("file_nonempty", p, ctx)
+        if stale is not None:
+            return stale
         size = int(p.stat().st_size)
         ok = size >= min_bytes
         return VerificationCheckResult(
@@ -135,7 +232,11 @@ class OutcomeVerifier:
             evidence={"path": str(p), "exists": True, "size_bytes": size, "min_bytes": min_bytes},
         )
 
-    def _check_json_valid(self, cfg: dict[str, Any]) -> VerificationCheckResult:
+    def _check_json_valid(
+        self,
+        cfg: dict[str, Any],
+        ctx: dict[str, Any] | None = None,
+    ) -> VerificationCheckResult:
         raw_path = str(cfg.get("path", "")).strip()
         required_keys = [str(k) for k in (cfg.get("required_keys") or [])]
         if not raw_path:
@@ -148,6 +249,9 @@ class OutcomeVerifier:
                 detail=f"JSON file not found: {p}",
                 evidence={"path": str(p), "exists": False},
             )
+        stale = self._check_file_freshness("json_valid", p, ctx)
+        if stale is not None:
+            return stale
         try:
             parsed = json.loads(p.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
@@ -180,7 +284,11 @@ class OutcomeVerifier:
             evidence={"path": str(p), "required_keys": required_keys},
         )
 
-    def _check_csv_columns(self, cfg: dict[str, Any]) -> VerificationCheckResult:
+    def _check_csv_columns(
+        self,
+        cfg: dict[str, Any],
+        ctx: dict[str, Any] | None = None,
+    ) -> VerificationCheckResult:
         raw_path = str(cfg.get("path", "")).strip()
         expected = [str(c) for c in (cfg.get("expected_columns") or cfg.get("columns") or [])]
         min_rows = max(0, int(cfg.get("min_rows", 0)))
@@ -195,6 +303,9 @@ class OutcomeVerifier:
                 detail=f"CSV file not found: {p}",
                 evidence={"path": str(p), "exists": False},
             )
+        stale = self._check_file_freshness("csv_columns", p, ctx)
+        if stale is not None:
+            return stale
         try:
             with p.open("r", encoding="utf-8-sig", newline="") as fh:
                 reader = csv.reader(fh, delimiter=delimiter)
@@ -379,8 +490,16 @@ class OutcomeVerifier:
         cfg: dict[str, Any],
         ctx: dict[str, Any],
     ) -> VerificationCheckResult:
-        exit_code = cfg.get("exit_code", ctx.get("exit_code"))
-        ok = isinstance(exit_code, int) and not isinstance(exit_code, bool) and exit_code == 0
+        _ = cfg  # Never fall back to condition config for observed exit_code.
+        exit_code = ctx.get("exit_code")
+        if exit_code is None or not isinstance(exit_code, int) or isinstance(exit_code, bool):
+            return VerificationCheckResult(
+                kind="process_exit_zero",
+                ok=False,
+                detail="Observed exit_code missing from execution context.",
+                evidence={"exit_code": exit_code},
+            )
+        ok = exit_code == 0
         return VerificationCheckResult(
             kind="process_exit_zero",
             ok=ok,
