@@ -27,6 +27,17 @@ class SkillAdapter(ABC):
     def list_skills(self) -> list[str]:
         return []
 
+    def capabilities(self) -> list[str]:
+        """Return the list of capabilities / skills supported by this adapter."""
+        return self.list_skills()
+
+    def supports(self, capability: str) -> bool:
+        """Return True if ``capability`` is advertised by :meth:`capabilities`."""
+        wanted = capability.strip().lower()
+        if not wanted:
+            return False
+        return any(cap.strip().lower() == wanted for cap in self.capabilities())
+
     def run_skill(self, skill_name: str, options: dict[str, Any] | None = None) -> dict[str, Any]:
         if type(self).run_task is not SkillAdapter.run_task:
             return self.run_task(skill_name, options)
@@ -37,13 +48,14 @@ class SkillAdapter(ABC):
             return self.stop_task()
         raise NotImplementedError(f"{type(self).__name__} must implement stop_skill()")
 
-    @abstractmethod
     def invoke_autofight(
         self,
         *,
         timeout_s: float = 90.0,
         exit_nodes: list[str] | None = None,
-    ) -> dict[str, Any]: ...
+    ) -> dict[str, Any]:
+        _ = (timeout_s, exit_nodes)
+        return {"ok": False, "reason": f"CAPABILITY_NOT_SUPPORTED:autofight:{self.name}"}
 
     def grab_frame_som(self) -> FramePacket | None:
         return None

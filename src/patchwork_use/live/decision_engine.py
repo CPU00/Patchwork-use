@@ -12,7 +12,7 @@ Features:
 from __future__ import annotations
 
 import base64
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 import json
 import os
@@ -546,6 +546,8 @@ class GeminiDecision2Engine:
         anomaly_threshold: float = 0.55,
         check_red_dot: bool = False,
         activity_states: dict[str, str] | None = None,
+        action_outcomes: Sequence[dict[str, Any]] | None = None,
+        require_goal_progress: bool = False,
     ) -> VideoAuditReport:
         """Audit an entire MP4 ``TimeSlicePacket`` + telemetry in a single Decision 2 call."""
         clip_path = Path(packet.clip_path)
@@ -576,6 +578,8 @@ class GeminiDecision2Engine:
             "db_changed_tables": packet.db_changed_tables,
             "actions_log": packet.actions_log[-20:],
         }
+        if action_outcomes is not None:
+            summary_blob["action_outcomes"] = [dict(a) for a in action_outcomes[-20:]]
         input_payload: list[dict[str, Any]] = [
             {"type": "video", "data": b64, "mime_type": "video/mp4"},
             {
@@ -633,6 +637,34 @@ class GeminiDecision2Engine:
             else:
                 visual_score = round(raw_vscore, 4)
             passed = (len(anomalies) == 0) and (visual_score >= 1.5)
+
+            if action_outcomes and all(not bool(a.get("ok", False)) for a in action_outcomes):
+                passed = False
+                anomalies.append(
+                    {
+                        "question": "action_execution_failed",
+                        "probability": 1.0,
+                        "confidence": 1.0,
+                    }
+                )
+
+            if require_goal_progress:
+                goal_ans = answers.get("stage_goal_achieved") or answers.get("stage_goal_progressed")
+                if goal_ans and "noul" in goal_ans:
+                    goal_prob = float(goal_ans["noul"])
+                    if goal_prob < 0.35:
+                        passed = False
+                        anomalies.append(
+                            {
+                                "question": "goal_not_achieved",
+                                "probability": round(1.0 - goal_prob, 4),
+                                "confidence": round(
+                                    float(goal_ans.get("confidence", max(goal_prob, 1.0 - goal_prob))),
+                                    4,
+                                ),
+                            }
+                        )
+
             return VideoAuditReport(
                 segment_id=packet.segment_id,
                 stage_id=packet.stage_id,

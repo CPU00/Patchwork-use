@@ -12,6 +12,7 @@ from typing import Any
 from PIL import Image
 
 from ..adapters.base import SkillAdapter
+from ..core.gateway import ActionGateway, ActionIntent
 from ..core.input_guard import InputBackend
 from ..core.protocol import (
     ActionResult,
@@ -371,6 +372,7 @@ class MacroRunner:
         max_steps: int = 200,
         clock_fn: Callable[[], float] | None = None,
         sleep_fn: Callable[[float], None] | None = None,
+        gateway: ActionGateway | None = None,
     ) -> None:
         self.frame_source = frame_source
         self.input_backend = input_backend
@@ -380,6 +382,7 @@ class MacroRunner:
         self.max_steps = max(1, int(max_steps))
         self._clock = clock_fn if clock_fn is not None else time.monotonic
         self._sleep = sleep_fn if sleep_fn is not None else time.sleep
+        self.gateway: ActionGateway | None = gateway
         self._stop_requested = False
 
     def request_stop(self) -> None:
@@ -408,6 +411,51 @@ class MacroRunner:
         if ms > 0:
             self._sleep(ms / 1000.0)
 
+    _KNOWN_ACTION_KINDS: frozenset[str] = frozenset(
+        {
+            "click",
+            "double_click",
+            "right_click",
+            "drag",
+            "scroll",
+            "key",
+            "key_chord",
+            "type_text",
+            "wait",
+            "noop",
+            "none",
+            "escalate_to_live",
+        }
+    )
+
+    def _run_via_gateway(
+        self,
+        kind: str,
+        params: dict[str, Any],
+        executor: Callable[[], dict[str, Any]],
+    ) -> dict[str, Any]:
+        if self.gateway is None:
+            return executor()
+        intent = ActionIntent(
+            action_id=f"macro_{kind}_{time.monotonic_ns()}",
+            source="macro",
+            capability=kind,
+            target=str(params.get("target", "")),
+            arguments=dict(params),
+        )
+        decision = self.gateway.dispatch(intent, executor)
+        if not decision.ok:
+            return {
+                "ok": False,
+                "kind": kind,
+                "reason": decision.blocked_reason or "GATEWAY_BLOCKED",
+                "detail": decision.detail,
+            }
+        out = dict(decision.detail)
+        out.setdefault("ok", True)
+        out.setdefault("kind", kind)
+        return out
+
     def _dispatch_action(
         self,
         action: MacroActionSpec,
@@ -416,6 +464,9 @@ class MacroRunner:
     ) -> dict[str, Any]:
         kind = action.kind.strip().lower()
         params = action.params
+
+        if kind not in self._KNOWN_ACTION_KINDS:
+            return {"ok": False, "kind": kind, "reason": f"UNKNOWN_ACTION_KIND:{kind}"}
 
         if kind in ("none", "noop"):
             return {"ok": True, "kind": kind}
@@ -431,7 +482,11 @@ class MacroRunner:
             yn = int(params["y_norm"]) if "y_norm" in params else cy_norm
             button = str(params.get("button", "right" if kind == "right_click" else "left"))
             clicks = int(params.get("clicks", 2 if kind == "double_click" else 1))
-            return self.input_backend.click_norm(xn, yn, button=button, clicks=clicks)
+            return self._run_via_gateway(
+                kind,
+                params,
+                lambda: self.input_backend.click_norm(xn, yn, button=button, clicks=clicks),
+            )
 
         if kind == "drag":
             cx_norm, cy_norm = _hit_center_norm(hit, frame_size)
@@ -440,18 +495,55 @@ class MacroRunner:
             x2 = int(params.get("x2_norm", x1))
             y2 = int(params.get("y2_norm", y1))
             dur = int(params.get("duration_ms", 250))
-            return self.input_backend.drag_norm(x1, y1, x2, y2, duration_ms=dur)
+            return self._run_via_gateway(
+                kind,
+                params,
+                lambda: self.input_backend.drag_norm(x1, y1, x2, y2, duration_ms=dur),
+            )
 
         if kind == "scroll":
             delta = int(params.get("delta", -120))
-            return self.input_backend.scroll(delta)
+            return self._run_via_gateway(
+                kind,
+                params,
+                lambda: self.input_backend.scroll(delta),
+            )
 
         if kind == "key":
             vk_name = str(params.get("vk_name", params.get("key", "ENTER")))
             hold_ms = int(params.get("hold_ms", 80))
-            return self.input_backend.key_action(vk_name, hold_ms=hold_ms)
+            return self._run_via_gateway(
+                kind,
+                params,
+                lambda: self.input_backend.key_action(vk_name, hold_ms=hold_ms),
+            )
 
-        return {"ok": False, "kind": kind, "reason": f"UNKNOWN_ACTION:{kind}"}
+        if kind == "key_chord":
+            keys = [str(k) for k in (params.get("keys") or [])]
+            hold_ms = int(params.get("hold_ms", 40))
+            chord_fn: Any = getattr(self.input_backend, "key_chord", None)
+            if callable(chord_fn):
+                def _do_chord() -> dict[str, Any]:
+                    raw: Any = chord_fn(keys, hold_ms=hold_ms)
+                    return dict(raw) if isinstance(raw, dict) else {"ok": True}
+
+                return self._run_via_gateway(kind, params, _do_chord)
+            return {"ok": False, "kind": kind, "reason": "KEY_CHORD_NOT_SUPPORTED"}
+
+        if kind == "type_text":
+            text = str(params.get("text", ""))
+            type_fn: Any = getattr(self.input_backend, "type_text", None) or getattr(
+                self.input_backend, "type_unicode", None
+            )
+            if callable(type_fn):
+                def _do_type() -> dict[str, Any]:
+                    raw: Any = type_fn(text)
+                    return dict(raw) if isinstance(raw, dict) else {"ok": True}
+
+                return self._run_via_gateway(kind, params, _do_type)
+            return {"ok": False, "kind": kind, "reason": "TYPE_TEXT_NOT_SUPPORTED"}
+
+        return {"ok": False, "kind": kind, "reason": f"UNKNOWN_ACTION_KIND:{kind}"}
 
     def _wait_freeze(self, spec: WaitFreezeSpec) -> tuple[bool, str]:
         start_s = self._clock()
@@ -566,7 +658,24 @@ class MacroRunner:
                                 failed_node=intr.name,
                                 reason=reason,
                             )
-                        self._dispatch_action(intr.action, ihit, (pkt.width, pkt.height))
+                        intr_res = self._dispatch_action(intr.action, ihit, (pkt.width, pkt.height))
+                        if not intr_res.get("ok", False):
+                            act_reason = str(intr_res.get("reason", "ACTION_EXECUTION_FAILED"))
+                            self._emit_error_event(
+                                task_name=effective_task,
+                                node_name=intr.name,
+                                reason=act_reason,
+                                detail={"interrupt": True, "action_result": dict(intr_res)},
+                            )
+                            return MacroRunResult(
+                                ok=False,
+                                entry=graph.entry,
+                                visited_nodes=visited,
+                                interrupts_handled=interrupts,
+                                escalated=True,
+                                failed_node=intr.name,
+                                reason=act_reason,
+                            )
                         self._sleep_ms(intr.post_delay_ms)
                         if intr.wait_freeze is not None:
                             wf_ok, wf_reason = self._wait_freeze(intr.wait_freeze)
@@ -656,11 +765,31 @@ class MacroRunner:
                 )
 
             self._sleep_ms(matched_node.pre_delay_ms)
-            self._dispatch_action(
+            act_res = self._dispatch_action(
                 matched_node.action,
                 matched_hit,
                 (matched_frame.width, matched_frame.height),
             )
+            if not act_res.get("ok", False):
+                act_reason = str(act_res.get("reason", "ACTION_EXECUTION_FAILED"))
+                self._emit_error_event(
+                    task_name=effective_task,
+                    node_name=matched_node.name,
+                    reason=act_reason,
+                    detail={
+                        "action_result": dict(act_res),
+                        "on_error_nodes": list(matched_node.on_error),
+                    },
+                )
+                return MacroRunResult(
+                    ok=False,
+                    entry=graph.entry,
+                    visited_nodes=visited,
+                    interrupts_handled=interrupts,
+                    escalated=True,
+                    failed_node=matched_node.name,
+                    reason=act_reason,
+                )
             self._sleep_ms(matched_node.post_delay_ms)
 
             if matched_node.wait_freeze is not None:
@@ -722,6 +851,7 @@ class MacroSkillAdapter(SkillAdapter):
         max_steps: int = 200,
         clock_fn: Callable[[], float] | None = None,
         sleep_fn: Callable[[float], None] | None = None,
+        gateway: ActionGateway | None = None,
     ) -> None:
         self.name = name
         self.graphs = dict(graphs)
@@ -742,6 +872,7 @@ class MacroSkillAdapter(SkillAdapter):
             max_steps=max_steps,
             clock_fn=clock_fn,
             sleep_fn=sleep_fn,
+            gateway=gateway,
         )
 
     def _log(self, msg: str) -> None:

@@ -24,6 +24,7 @@ from ..live.frame_pipeline import FrameSource, crop_roi_hd, mad_frame_diff
 from ..telemetry.base import TelemetryProvider
 from .config import PatchworkConfig
 from .cost_guard import CostGuard, StagnationDetectedError
+from .gateway import ActionGateway
 from .grounding import GroundingCascade
 from .input_guard import (
     DryRunInputBackend,
@@ -175,6 +176,7 @@ class PatchworkArbitrator:
         telemetry_providers: list[TelemetryProvider] | None = None,
         grounding: GroundingCascade | None = None,
         frame_source: FrameSource | None = None,
+        gateway: ActionGateway | None = None,
     ) -> None:
         self.cfg = cfg
         self.adapter = adapter
@@ -210,6 +212,11 @@ class PatchworkArbitrator:
         self.kill_switch: KillSwitchMonitor = self.guard.kill_switch
         self.verifier = ActionVerifier(cost_guard=self.cost_guard, providers=self.telemetry_providers)
         self.skill_router = SkillRouter(adapter=self.adapter)
+        self.gateway: ActionGateway = (
+            gateway
+            if gateway is not None
+            else ActionGateway(cost_guard=self.cost_guard, dry_run=isinstance(self.input_backend, DryRunInputBackend))
+        )
 
         self.mutex = InputMutex()
         self.mode: ArbitratorMode = MODE_MAA
@@ -218,6 +225,7 @@ class PatchworkArbitrator:
         self.last_keyframe: Image.Image | None = None
         self.last_som_boxes: list[SomBox] = []
         self.last_incident_path: Path | None = None
+        self._active_incident_id: str | None = None
         self._repair_counts: dict[str, int] = {}
         self._live_steps: int = 0
         self.mutex.acquire("MAA")
@@ -225,6 +233,8 @@ class PatchworkArbitrator:
     def _record_transition(self, target: ArbitratorMode, reason: str) -> None:
         prev = self.mode
         self.mode = target
+        if prev == MODE_REPAIR and target != MODE_REPAIR:
+            self._active_incident_id = None
         self.transitions.append(
             ArbitratorTransition(
                 timestamp_ms=int(time.time() * 1000),
@@ -294,6 +304,7 @@ class PatchworkArbitrator:
     def trigger_human_kill_switch(self, reason: str = "MANUAL_KILL_SWITCH") -> dict[str, Any]:
         self.adapter.stop_skill()
         self.mutex.force_human_takeover()
+        self.gateway.lease_manager.force_human_takeover(reason)
         self._record_transition(MODE_HUMAN, reason)
         self._note_action("human", "kill_switch", {"reason": reason})
         return {"ok": True, "mode": self.mode, "reason": reason}
@@ -303,6 +314,7 @@ class PatchworkArbitrator:
             return {"ok": False, "reason": f"NOT_IN_MODE_HUMAN (mode={self.mode})"}
         self.guard.reset()
         self.mutex.resume_from_human()
+        self.gateway.lease_manager.resume_from_human()
         self.mutex.acquire("MAA")
         self._record_transition(MODE_MAA, "HUMAN_EXPLICIT_RESUME")
         return {"ok": True, "mode": self.mode}
@@ -351,8 +363,10 @@ class PatchworkArbitrator:
             cost_summary=self.cost_guard.summary(),
         )
         self.last_incident_path = bundle_path
+        self._active_incident_id = str(bundle["incident_id"])
         if cap_reached:
             self.mutex.force_human_takeover()
+            self.gateway.lease_manager.force_human_takeover(f"REPAIR_CAP_REACHED:{node_key}")
             self._record_transition(MODE_HUMAN, f"REPAIR_CAP_REACHED:{node_key}")
             self._note_action("arbitrator", "repair_cap_escalation", {"node": node_key, "round": count})
         return {
@@ -367,6 +381,18 @@ class PatchworkArbitrator:
 
     def apply_repair_verdict(self, verdict: RepairVerdict) -> dict[str, Any]:
         """Transition out of MODE_REPAIR based on an external repair agent's verdict."""
+        if self.mode != MODE_REPAIR:
+            return {
+                "ok": False,
+                "mode": self.mode,
+                "reason": f"NOT_IN_MODE_REPAIR:{self.mode}",
+            }
+        if self._active_incident_id and verdict.incident_id != self._active_incident_id:
+            return {
+                "ok": False,
+                "mode": self.mode,
+                "reason": f"INCIDENT_ID_MISMATCH:expected={self._active_incident_id},got={verdict.incident_id}",
+            }
         if verdict.decision == "NEEDS_HUMAN":
             return self.trigger_human_kill_switch(f"VERDICT_NEEDS_HUMAN:{verdict.note[:60]}")
         if verdict.decision in ("REPAIRED_RETEST", "CLIENT_ONLY_IGNORE"):

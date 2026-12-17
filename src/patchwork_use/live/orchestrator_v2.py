@@ -29,6 +29,7 @@ from ..adapters.win32_desktop import (
     send_vk_key,
 )
 from ..core.config import ApiKeyResolver, default_work_home
+from ..core.gateway import ActionGateway, ActionIntent, ControlLease, PRIORITY_LIVE
 from ..core.grounding import GroundingResult, RoboticsER2Client, RoboticsER2Config
 from ..core.input_guard import resolve_vk_code
 from ..telemetry.sqlite_observer import ReadOnlySqliteObserver
@@ -152,6 +153,7 @@ class PatchworkV2Session:
         key_fn: Callable[[int, int], dict[str, Any]] | None = None,
         obs_snapshot_fn: Callable[[str], Any] | None = None,
         obs_delta_fn: Callable[[str, Any], dict[str, Any]] | None = None,
+        gateway: ActionGateway | None = None,
     ) -> None:
         self.workdir = Path(workdir) if workdir is not None else (default_work_home() / "sessions")
         self.workdir.mkdir(parents=True, exist_ok=True)
@@ -231,19 +233,79 @@ class PatchworkV2Session:
         self._obs_snapshot_fn = obs_snapshot_fn
         self._obs_delta_fn = obs_delta_fn
 
+        self.gateway: ActionGateway = gateway if gateway is not None else ActionGateway(dry_run=False)
+        self._session_lease: ControlLease = self.gateway.lease_manager.acquire(
+            "live_session",
+            PRIORITY_LIVE,
+        )
+        if getattr(self.proactive_live, "_on_cancel_callback", None) is None:
+            self.proactive_live._on_cancel_callback = self._on_live_tools_cancelled
+
         self._state_lock = threading.Lock()
         self._active_hwnd: int = 0
         self._active_db_path: Path = self.db_path
+        self._active_stage_dry_run: bool = False
         self._latest_jpeg: bytes = b""
         self._anomalies: list[dict[str, Any]] = []
         self._stage_anomalies: list[dict[str, Any]] = []
         self._stage_actions_log: list[str] = []
+        self._stage_action_outcomes: list[dict[str, Any]] = []
         self._stage_robotics_clicks: list[dict[str, Any]] = []
         self._stage_decision_checks: list[dict[str, Any]] = []
         self._stage_verdict: str = "AUTO"
         self._stage_verdict_summary: str = ""
         self._stage_done_event = threading.Event()
         self._session_started: bool = False
+
+    def _on_live_tools_cancelled(self, call_ids: list[str]) -> None:
+        for cid in call_ids:
+            self.gateway.cancel_call(cid)
+
+    def _record_action_outcome(self, kind: str, ok: bool, reason: str = "") -> None:
+        with self._state_lock:
+            self._stage_action_outcomes.append(
+                {
+                    "kind": str(kind),
+                    "ok": bool(ok),
+                    "reason": str(reason),
+                }
+            )
+
+    def _dispatch_gateway_action(
+        self,
+        *,
+        source: str,
+        capability: str,
+        target: str,
+        arguments: dict[str, Any],
+        hwnd: int,
+        dry_run: bool,
+        executor: Callable[[], dict[str, Any]],
+    ) -> dict[str, Any]:
+        intent = ActionIntent(
+            action_id=f"{source}_{capability}_{time.monotonic_ns()}",
+            source=source,
+            capability=capability,
+            target=target,
+            arguments=arguments,
+            lease_id=self._session_lease.lease_id,
+            lease_epoch=self._session_lease.epoch,
+            expected_hwnd=hwnd if hwnd > 0 else None,
+            dry_run=dry_run,
+        )
+        decision = self.gateway.dispatch(intent, executor)
+        if not decision.ok:
+            return {
+                "ok": False,
+                "blocked": True,
+                "dry_run": decision.dry_run,
+                "reason": decision.blocked_reason or "GATEWAY_BLOCKED",
+                **decision.detail,
+            }
+        out = dict(decision.detail)
+        out.setdefault("ok", True)
+        out["dry_run"] = decision.dry_run
+        return out
 
     def _do_click_norm1000(self, hwnd: int, x_norm: float, y_norm: float) -> dict[str, Any]:
         if self._click_fn is not None:
@@ -267,7 +329,9 @@ class PatchworkV2Session:
         with self._state_lock:
             frame = self._latest_jpeg
             hwnd = self._active_hwnd
+            stage_dry_run = self._active_stage_dry_run
         if not frame:
+            self._record_action_outcome("live_click_ui", False, "no_frame_available")
             return {"ok": False, "reason": "no_frame_available", "target_desc": target_desc}
         res: GroundingResult = self.robotics_client.ground(frame, target_desc)
         click_rec: dict[str, Any] = {
@@ -282,35 +346,65 @@ class PatchworkV2Session:
             "ground_reason": res.reason,
             "clicked": False,
         }
+        out_reason = res.reason
         if res.ok and res.x_norm is not None and res.y_norm is not None:
-            c_res = self._do_click_norm1000(hwnd, float(res.x_norm), float(res.y_norm))
+            xn_f = float(res.x_norm)
+            yn_f = float(res.y_norm)
+            c_res = self._dispatch_gateway_action(
+                source="live_tool",
+                capability="click_ui",
+                target=target_desc,
+                arguments={"x_norm": xn_f, "y_norm": yn_f, "reason": reason},
+                hwnd=hwnd,
+                dry_run=stage_dry_run,
+                executor=lambda: self._do_click_norm1000(hwnd, xn_f, yn_f),
+            )
             click_rec["clicked"] = bool(c_res.get("ok", True))
             click_rec["click_res"] = c_res
+            if not click_rec["clicked"]:
+                out_reason = str(c_res.get("reason", "click_failed"))
             self._log_action(
                 f"live_click_ui({target_desc!r}) -> ({res.x_norm},{res.y_norm}) ok={click_rec['clicked']}"
             )
+            self._record_action_outcome("live_click_ui", bool(click_rec["clicked"]), out_reason)
         else:
             self._log_action(f"live_click_ui({target_desc!r}) -> not_found ({res.reason})")
+            self._record_action_outcome("live_click_ui", False, res.reason or "not_found")
         with self._state_lock:
             self._stage_robotics_clicks.append(click_rec)
         return {
             "ok": bool(click_rec["clicked"]),
             "x_norm": res.x_norm,
             "y_norm": res.y_norm,
-            "reason": res.reason,
+            "reason": out_reason,
         }
 
     def _tool_press_key(self, key_name: str, reason: str = "") -> dict[str, Any]:
         vk = self._resolve_vk(key_name)
         if vk is None:
             self._log_action(f"live_press_key({key_name!r}) -> unknown_key")
+            self._record_action_outcome("live_press_key", False, f"unknown_key:{key_name}")
             return {"ok": False, "reason": f"unknown_key:{key_name}"}
         with self._state_lock:
             hwnd = self._active_hwnd
-        k_res = self._do_send_vk(hwnd, vk)
+            stage_dry_run = self._active_stage_dry_run
+        k_res = self._dispatch_gateway_action(
+            source="live_tool",
+            capability="press_key",
+            target=key_name,
+            arguments={"key_name": key_name, "vk": vk, "reason": reason},
+            hwnd=hwnd,
+            dry_run=stage_dry_run,
+            executor=lambda: self._do_send_vk(hwnd, vk),
+        )
         ok = bool(k_res.get("ok", True))
+        out_reason = "" if ok else str(k_res.get("reason", "key_failed"))
         self._log_action(f"live_press_key({key_name!r}, vk=0x{vk:02X}, reason={reason!r}) -> ok={ok}")
-        return {"ok": ok, "key_name": key_name, "vk": vk}
+        self._record_action_outcome("live_press_key", ok, out_reason)
+        ret: dict[str, Any] = {"ok": ok, "key_name": key_name, "vk": vk}
+        if out_reason:
+            ret["reason"] = out_reason
+        return ret
 
     def _tool_query_truth_db(self, topic: str) -> dict[str, Any]:
         with self._state_lock:
@@ -406,8 +500,22 @@ class PatchworkV2Session:
                 "skill_name": skill_name,
                 "reason": "no_ok_skill_handler",
             }
-        res = dict(self._ok_skill_handler(skill_name, float(timeout_s)))
-        self._log_action(f"invoke_ok_skill({skill_name!r}) -> ok={res.get('ok')}")
+        with self._state_lock:
+            hwnd = self._active_hwnd
+            stage_dry_run = self._active_stage_dry_run
+        handler = self._ok_skill_handler
+        res = self._dispatch_gateway_action(
+            source="live_tool",
+            capability="invoke_ok_skill",
+            target=skill_name,
+            arguments={"skill_name": skill_name, "timeout_s": float(timeout_s)},
+            hwnd=hwnd,
+            dry_run=stage_dry_run,
+            executor=lambda: dict(handler(skill_name, float(timeout_s))),
+        )
+        ok = bool(res.get("ok", True))
+        self._log_action(f"invoke_ok_skill({skill_name!r}) -> ok={ok}")
+        self._record_action_outcome("invoke_ok_skill", ok, "" if ok else str(res.get("reason", "skill_failed")))
         return res
 
     def build_tool_handlers(self) -> dict[str, Callable[..., dict[str, Any]]]:
@@ -443,27 +551,55 @@ class PatchworkV2Session:
         self._session_started = False
         return res
 
-    def _execute_scripted_action(self, action: dict[str, Any], hwnd: int) -> None:
+    def _execute_scripted_action(
+        self,
+        action: dict[str, Any],
+        hwnd: int,
+        *,
+        dry_run: bool = False,
+    ) -> None:
         kind = str(action.get("kind", "")).strip().lower()
         if kind == "key":
             key_name = str(action.get("key", ""))
             vk = int(action["vk"]) if "vk" in action and action["vk"] is not None else self._resolve_vk(key_name)
             if vk is not None:
-                res = self._do_send_vk(hwnd, vk)
-                self._log_action(f"scripted_key({key_name or hex(vk)}) -> ok={res.get('ok', True)}")
+                res = self._dispatch_gateway_action(
+                    source="scripted",
+                    capability="key",
+                    target=key_name or hex(vk),
+                    arguments={"key": key_name, "vk": vk},
+                    hwnd=hwnd,
+                    dry_run=dry_run,
+                    executor=lambda: self._do_send_vk(hwnd, vk),
+                )
+                ok = bool(res.get("ok", True))
+                self._log_action(f"scripted_key({key_name or hex(vk)}) -> ok={ok}")
+                self._record_action_outcome("scripted_key", ok, "" if ok else str(res.get("reason", "key_failed")))
             else:
                 self._log_action(f"scripted_key({key_name!r}) -> unknown_key")
+                self._record_action_outcome("scripted_key", False, f"unknown_key:{key_name}")
         elif kind == "click":
             nx = float(action.get("nx", 500.0))
             ny = float(action.get("ny", 500.0))
-            res = self._do_click_norm1000(hwnd, nx, ny)
-            self._log_action(f"scripted_click({nx},{ny}) -> ok={res.get('ok', True)}")
+            res = self._dispatch_gateway_action(
+                source="scripted",
+                capability="click",
+                target=f"{nx},{ny}",
+                arguments={"nx": nx, "ny": ny},
+                hwnd=hwnd,
+                dry_run=dry_run,
+                executor=lambda: self._do_click_norm1000(hwnd, nx, ny),
+            )
+            ok = bool(res.get("ok", True))
+            self._log_action(f"scripted_click({nx},{ny}) -> ok={ok}")
+            self._record_action_outcome("scripted_click", ok, "" if ok else str(res.get("reason", "click_failed")))
         elif kind == "robotics_click":
             target = str(action.get("target", ""))
             with self._state_lock:
                 frame = self._latest_jpeg
             if not frame:
                 self._log_action(f"scripted_robotics_click({target!r}) -> no_frame")
+                self._record_action_outcome("scripted_robotics_click", False, "no_frame")
                 return
             g_res = self.robotics_client.ground(frame, target)
             rec: dict[str, Any] = {
@@ -478,14 +614,30 @@ class PatchworkV2Session:
                 "clicked": False,
             }
             if g_res.ok and g_res.x_norm is not None and g_res.y_norm is not None:
-                c_res = self._do_click_norm1000(hwnd, float(g_res.x_norm), float(g_res.y_norm))
+                gx_f = float(g_res.x_norm)
+                gy_f = float(g_res.y_norm)
+                c_res = self._dispatch_gateway_action(
+                    source="scripted",
+                    capability="robotics_click",
+                    target=target,
+                    arguments={"x_norm": gx_f, "y_norm": gy_f},
+                    hwnd=hwnd,
+                    dry_run=dry_run,
+                    executor=lambda: self._do_click_norm1000(hwnd, gx_f, gy_f),
+                )
                 rec["clicked"] = bool(c_res.get("ok", True))
                 rec["click_res"] = c_res
                 self._log_action(
                     f"scripted_robotics_click({target!r}) -> ({g_res.x_norm},{g_res.y_norm}) ok={rec['clicked']}"
                 )
+                self._record_action_outcome(
+                    "scripted_robotics_click",
+                    bool(rec["clicked"]),
+                    "" if rec["clicked"] else str(c_res.get("reason", "click_failed")),
+                )
             else:
                 self._log_action(f"scripted_robotics_click({target!r}) -> not_found ({g_res.reason})")
+                self._record_action_outcome("scripted_robotics_click", False, g_res.reason or "not_found")
             with self._state_lock:
                 self._stage_robotics_clicks.append(rec)
         elif kind == "decision_check":
@@ -494,6 +646,7 @@ class PatchworkV2Session:
                 frame = self._latest_jpeg
             if not frame:
                 self._log_action("scripted_decision_check -> no_frame")
+                self._record_action_outcome("scripted_decision_check", False, "no_frame")
                 return
             d_res = self.decision_engine.classify_frame(frame, context=ctx)
             with self._state_lock:
@@ -501,8 +654,14 @@ class PatchworkV2Session:
             self._log_action(
                 f"scripted_decision_check -> state={d_res.get('screen_state')} ok={d_res.get('ok')}"
             )
+            self._record_action_outcome(
+                "scripted_decision_check",
+                bool(d_res.get("ok", False)),
+                "" if d_res.get("ok") else str(d_res.get("error", "decision_check_failed")),
+            )
         else:
             self._log_action(f"scripted_unknown({kind!r})")
+            self._record_action_outcome(f"scripted_unknown:{kind}", False, f"UNKNOWN_ACTION_KIND:{kind}")
 
     def run_recorded_stage(
         self,
@@ -529,14 +688,22 @@ class PatchworkV2Session:
         with self._state_lock:
             self._active_hwnd = int(hwnd)
             self._active_db_path = eff_db_path
+            self._active_stage_dry_run = bool(dry_run)
             self._latest_jpeg = b""
             self._stage_anomalies = []
             self._stage_actions_log = []
+            self._stage_action_outcomes = []
             self._stage_robotics_clicks = []
             self._stage_decision_checks = []
             self._stage_verdict = "AUTO"
             self._stage_verdict_summary = ""
         self._stage_done_event.clear()
+        self.gateway.world_state.update(
+            active_hwnd=int(hwnd),
+            dry_run=bool(dry_run),
+            control_owner=self.gateway.lease_manager.active_owner(),
+            lease_epoch=self.gateway.lease_manager.epoch,
+        )
 
         cap_fn = capture_fn if capture_fn is not None else capture_hwnd_image
 
@@ -573,7 +740,7 @@ class PatchworkV2Session:
                     due_s, act = pending_actions[next_action_idx]
                     if elapsed >= due_s:
                         next_action_idx += 1
-                        self._execute_scripted_action(act, hwnd)
+                        self._execute_scripted_action(act, hwnd, dry_run=dry_run)
                     else:
                         break
 
@@ -613,6 +780,10 @@ class PatchworkV2Session:
 
         assert packet is not None
 
+        with self._state_lock:
+            action_outcomes_snapshot = list(self._stage_action_outcomes)
+            pre_audit_verdict = self._stage_verdict
+
         if dry_run:
             audit = VideoAuditReport(
                 segment_id=packet.segment_id,
@@ -634,6 +805,7 @@ class PatchworkV2Session:
                     stage_goal=goal_prompt,
                     extra_questions=extra_questions,
                     check_red_dot=check_red_dot,
+                    action_outcomes=action_outcomes_snapshot,
                 )
             except Exception as exc:  # noqa: BLE001
                 audit = VideoAuditReport(
@@ -648,6 +820,21 @@ class PatchworkV2Session:
                     visual_score=0.0,
                     passed=False,
                     error=f"{type(exc).__name__}: {exc}"[:300],
+                )
+
+        if (
+            action_outcomes_snapshot
+            and all(not bool(a.get("ok", False)) for a in action_outcomes_snapshot)
+            and pre_audit_verdict != "PASS"
+        ):
+            audit.passed = False
+            if not any(a.get("question") == "action_execution_failed" for a in audit.anomalies):
+                audit.anomalies.append(
+                    {
+                        "question": "action_execution_failed",
+                        "probability": 1.0,
+                        "confidence": 1.0,
+                    }
                 )
 
         summary_text = (

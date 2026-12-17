@@ -1,0 +1,700 @@
+"""Centralized ActionGateway, ControlLease / LeaseManager, and WorldStateStore.
+
+Provides a single thread-safe dispatch chokepoint for all GUI / desktop / skill
+actions so that:
+- Human takeover and emergency stops immediately preempt lower-priority actors.
+- Stale leases, expired deadlines, changed active windows, and stale world
+  revisions are rejected before reaching OS input backends.
+- Cancel tokens abort in-flight ``NON_BLOCKING`` tool calls synchronously.
+- ``dry_run`` guarantees zero side-effect callbacks are invoked.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass, field
+import threading
+import time
+from typing import Any
+import uuid
+
+from .cost_guard import CostGuard
+
+PRIORITY_EMERGENCY_STOP: int = 1000
+PRIORITY_HUMAN: int = 900
+PRIORITY_SAFETY: int = 800
+PRIORITY_INTERACTIVE: int = 600
+PRIORITY_MACRO: int = 500
+PRIORITY_LIVE: int = 400
+PRIORITY_PLANNER: int = 300
+
+
+@dataclass(slots=True)
+class ControlLease:
+    """Scoped, epoch-fenced control lease issued by :class:`LeaseManager`."""
+
+    lease_id: str
+    owner: str
+    priority: int
+    epoch: int
+    expires_at_ns: int | None = None
+    revoked: bool = False
+
+
+class LeaseManager:
+    """Thread-safe monotonic-epoch control lease manager with human & emergency preemption."""
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._epoch: int = 0
+        self._human_locked: bool = False
+        self._emergency_stopped: bool = False
+        self._human_reason: str = ""
+        self._emergency_reason: str = ""
+        self._leases: dict[str, ControlLease] = {}
+        self._active_lease_id: str | None = None
+
+    @property
+    def epoch(self) -> int:
+        with self._lock:
+            return self._epoch
+
+    @property
+    def human_locked(self) -> bool:
+        with self._lock:
+            return self._human_locked
+
+    @property
+    def emergency_stopped(self) -> bool:
+        with self._lock:
+            return self._emergency_stopped
+
+    def acquire(
+        self,
+        owner: str,
+        priority: int,
+        ttl_s: float | None = None,
+    ) -> ControlLease:
+        """Acquire a new epoch-fenced control lease for ``owner`` at ``priority``."""
+        with self._lock:
+            now_ns = time.monotonic_ns()
+            expires_at_ns = (
+                now_ns + int(max(0.0, float(ttl_s)) * 1_000_000_000)
+                if ttl_s is not None
+                else None
+            )
+            if self._emergency_stopped and priority < PRIORITY_EMERGENCY_STOP:
+                lease = ControlLease(
+                    lease_id=f"lease_denied_{uuid.uuid4().hex[:8]}",
+                    owner=owner,
+                    priority=int(priority),
+                    epoch=self._epoch,
+                    expires_at_ns=expires_at_ns,
+                    revoked=True,
+                )
+                self._leases[lease.lease_id] = lease
+                return lease
+
+            if self._human_locked and priority < PRIORITY_HUMAN:
+                lease = ControlLease(
+                    lease_id=f"lease_denied_{uuid.uuid4().hex[:8]}",
+                    owner=owner,
+                    priority=int(priority),
+                    epoch=self._epoch,
+                    expires_at_ns=expires_at_ns,
+                    revoked=True,
+                )
+                self._leases[lease.lease_id] = lease
+                return lease
+
+            self._epoch += 1
+            lease_id = f"lease_{self._epoch}_{uuid.uuid4().hex[:8]}"
+            lease = ControlLease(
+                lease_id=lease_id,
+                owner=owner,
+                priority=int(priority),
+                epoch=self._epoch,
+                expires_at_ns=expires_at_ns,
+                revoked=False,
+            )
+            self._leases[lease_id] = lease
+            self._active_lease_id = lease_id
+            return lease
+
+    def revoke_lease(self, lease_id: str) -> bool:
+        """Revoke a specific lease by ``lease_id`` and advance epoch if active."""
+        with self._lock:
+            lease = self._leases.get(lease_id)
+            if lease is None or lease.revoked:
+                return False
+            lease.revoked = True
+            self._epoch += 1
+            if self._active_lease_id == lease_id:
+                self._active_lease_id = None
+            return True
+
+    def revoke_owner(self, owner: str) -> int:
+        """Revoke all active leases belonging to ``owner``."""
+        with self._lock:
+            count = 0
+            for lease in self._leases.values():
+                if lease.owner == owner and not lease.revoked:
+                    lease.revoked = True
+                    count += 1
+                    if self._active_lease_id == lease.lease_id:
+                        self._active_lease_id = None
+            if count > 0:
+                self._epoch += 1
+            return count
+
+    def revoke_all_below(self, priority: int) -> int:
+        """Revoke all active leases with ``lease.priority < priority``."""
+        with self._lock:
+            count = 0
+            for lease in self._leases.values():
+                if lease.priority < priority and not lease.revoked:
+                    lease.revoked = True
+                    count += 1
+                    if self._active_lease_id == lease.lease_id:
+                        self._active_lease_id = None
+            if count > 0:
+                self._epoch += 1
+            return count
+
+    def force_human_takeover(self, reason: str = "") -> ControlLease:
+        """Lock control to the human operator, revoking all lower-priority leases."""
+        with self._lock:
+            self._human_locked = True
+            self._human_reason = reason
+            for lease in self._leases.values():
+                if lease.priority < PRIORITY_HUMAN and not lease.revoked:
+                    lease.revoked = True
+            self._epoch += 1
+            lease = ControlLease(
+                lease_id=f"lease_human_{self._epoch}_{uuid.uuid4().hex[:8]}",
+                owner="human",
+                priority=PRIORITY_HUMAN,
+                epoch=self._epoch,
+                expires_at_ns=None,
+                revoked=False,
+            )
+            self._leases[lease.lease_id] = lease
+            self._active_lease_id = lease.lease_id
+            return lease
+
+    def resume_from_human(self) -> int:
+        """Release human lock and advance epoch so automation may acquire a fresh lease."""
+        with self._lock:
+            self._human_locked = False
+            self._human_reason = ""
+            for lease in self._leases.values():
+                if lease.owner == "human" and not lease.revoked:
+                    lease.revoked = True
+                    if self._active_lease_id == lease.lease_id:
+                        self._active_lease_id = None
+            self._epoch += 1
+            return self._epoch
+
+    def trigger_emergency_stop(self, reason: str = "") -> ControlLease:
+        """Engage emergency stop, revoking all non-emergency leases."""
+        with self._lock:
+            self._emergency_stopped = True
+            self._emergency_reason = reason
+            for lease in self._leases.values():
+                if lease.priority < PRIORITY_EMERGENCY_STOP and not lease.revoked:
+                    lease.revoked = True
+            self._epoch += 1
+            lease = ControlLease(
+                lease_id=f"lease_estop_{self._epoch}_{uuid.uuid4().hex[:8]}",
+                owner="emergency_stop",
+                priority=PRIORITY_EMERGENCY_STOP,
+                epoch=self._epoch,
+                expires_at_ns=None,
+                revoked=False,
+            )
+            self._leases[lease.lease_id] = lease
+            self._active_lease_id = lease.lease_id
+            return lease
+
+    def reset_emergency_stop(self) -> int:
+        """Clear emergency stop state and advance epoch."""
+        with self._lock:
+            self._emergency_stopped = False
+            self._emergency_reason = ""
+            for lease in self._leases.values():
+                if lease.owner == "emergency_stop" and not lease.revoked:
+                    lease.revoked = True
+                    if self._active_lease_id == lease.lease_id:
+                        self._active_lease_id = None
+            self._epoch += 1
+            return self._epoch
+
+    def is_valid(
+        self,
+        lease_id: str | None,
+        expected_epoch: int | None,
+        now_ns: int | None = None,
+    ) -> tuple[bool, str]:
+        """Validate ``lease_id`` and/or ``expected_epoch`` against current manager state."""
+        with self._lock:
+            t_ns = now_ns if now_ns is not None else time.monotonic_ns()
+            if lease_id is not None:
+                lease = self._leases.get(lease_id)
+                if lease is None or lease.revoked:
+                    return False, "LEASE_REVOKED"
+                if lease.expires_at_ns is not None and t_ns >= lease.expires_at_ns:
+                    lease.revoked = True
+                    if self._active_lease_id == lease_id:
+                        self._active_lease_id = None
+                    return False, "LEASE_REVOKED"
+                if expected_epoch is not None and lease.epoch != expected_epoch:
+                    return False, "STALE_LEASE_EPOCH"
+                if lease.epoch != self._epoch:
+                    return False, "STALE_LEASE_EPOCH"
+                return True, ""
+
+            if expected_epoch is not None and expected_epoch != self._epoch:
+                return False, "STALE_LEASE_EPOCH"
+            return True, ""
+
+    def active_owner(self) -> str:
+        """Return the current active control owner name, or ``'none'``."""
+        with self._lock:
+            if self._emergency_stopped:
+                return "emergency_stop"
+            if self._human_locked:
+                return "human"
+            if self._active_lease_id is not None:
+                lease = self._leases.get(self._active_lease_id)
+                if lease is not None and not lease.revoked:
+                    if lease.expires_at_ns is None or time.monotonic_ns() < lease.expires_at_ns:
+                        return lease.owner
+            return "none"
+
+
+@dataclass(slots=True)
+class WorldState:
+    """Point-in-time snapshot of observed desktop and orchestrator world state."""
+
+    revision: int = 0
+    timestamp_ns: int = 0
+    active_hwnd: int = 0
+    active_window_title: str = ""
+    control_owner: str = "none"
+    lease_epoch: int = 0
+    user_speaking: bool = False
+    dry_run: bool = True
+    last_action_ok: bool | None = None
+    pending_intent_ids: list[str] = field(default_factory=list)
+    recent_events: list[dict[str, Any]] = field(default_factory=list)
+
+
+_WORLD_STATE_FIELDS: frozenset[str] = frozenset(
+    {
+        "active_hwnd",
+        "active_window_title",
+        "control_owner",
+        "lease_epoch",
+        "user_speaking",
+        "dry_run",
+        "last_action_ok",
+        "pending_intent_ids",
+        "recent_events",
+    }
+)
+
+
+class WorldStateStore:
+    """Thread-safe monotonic-revision store for :class:`WorldState`."""
+
+    def __init__(self, *, dry_run: bool = True, max_recent_events: int = 100) -> None:
+        self._lock = threading.RLock()
+        self._max_recent_events = max(1, int(max_recent_events))
+        self._state = WorldState(
+            revision=0,
+            timestamp_ns=time.monotonic_ns(),
+            dry_run=dry_run,
+        )
+
+    def _copy_state(self) -> WorldState:
+        return WorldState(
+            revision=self._state.revision,
+            timestamp_ns=self._state.timestamp_ns,
+            active_hwnd=self._state.active_hwnd,
+            active_window_title=self._state.active_window_title,
+            control_owner=self._state.control_owner,
+            lease_epoch=self._state.lease_epoch,
+            user_speaking=self._state.user_speaking,
+            dry_run=self._state.dry_run,
+            last_action_ok=self._state.last_action_ok,
+            pending_intent_ids=list(self._state.pending_intent_ids),
+            recent_events=[dict(ev) for ev in self._state.recent_events],
+        )
+
+    def update(self, **kwargs: Any) -> WorldState:
+        """Apply field updates, increment ``revision``, and return a snapshot."""
+        with self._lock:
+            for key, val in kwargs.items():
+                if key not in _WORLD_STATE_FIELDS:
+                    raise KeyError(f"Unknown WorldState field: {key!r}")
+                if key == "pending_intent_ids":
+                    setattr(self._state, key, list(val))
+                elif key == "recent_events":
+                    setattr(self._state, key, [dict(e) for e in val][-self._max_recent_events :])
+                else:
+                    setattr(self._state, key, val)
+            self._state.revision += 1
+            self._state.timestamp_ns = time.monotonic_ns()
+            return self._copy_state()
+
+    def record_event(self, kind: str, payload: dict[str, Any] | None = None) -> int:
+        """Append an event, increment ``revision``, and return the new revision."""
+        with self._lock:
+            now_ns = time.monotonic_ns()
+            self._state.recent_events.append(
+                {
+                    "ts_ns": now_ns,
+                    "kind": str(kind),
+                    "payload": dict(payload or {}),
+                }
+            )
+            if len(self._state.recent_events) > self._max_recent_events:
+                self._state.recent_events = self._state.recent_events[-self._max_recent_events :]
+            self._state.revision += 1
+            self._state.timestamp_ns = now_ns
+            return self._state.revision
+
+    def snapshot(self) -> WorldState:
+        """Return a thread-safe snapshot of the current :class:`WorldState`."""
+        with self._lock:
+            return self._copy_state()
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize the current :class:`WorldState` snapshot to a plain dict."""
+        snap = self.snapshot()
+        return {
+            "revision": snap.revision,
+            "timestamp_ns": snap.timestamp_ns,
+            "active_hwnd": snap.active_hwnd,
+            "active_window_title": snap.active_window_title,
+            "control_owner": snap.control_owner,
+            "lease_epoch": snap.lease_epoch,
+            "user_speaking": snap.user_speaking,
+            "dry_run": snap.dry_run,
+            "last_action_ok": snap.last_action_ok,
+            "pending_intent_ids": list(snap.pending_intent_ids),
+            "recent_events": [dict(e) for e in snap.recent_events],
+        }
+
+
+@dataclass(slots=True)
+class ActionIntent:
+    """Typed action request evaluated by :class:`ActionGateway` before execution."""
+
+    action_id: str
+    source: str
+    capability: str
+    target: str = ""
+    arguments: dict[str, Any] = field(default_factory=dict)
+    observed_revision: int | None = None
+    lease_id: str | None = None
+    lease_epoch: int | None = None
+    deadline_ns: int | None = None
+    expected_hwnd: int | None = None
+    dry_run: bool | None = None
+    cancel_event: threading.Event | None = None
+    max_revision_skew: int | None = None
+
+
+@dataclass(slots=True)
+class GatewayDecision:
+    """Outcome returned by :meth:`ActionGateway.dispatch`."""
+
+    ok: bool
+    executed: bool
+    dry_run: bool
+    blocked_reason: str = ""
+    detail: dict[str, Any] = field(default_factory=dict)
+    action_id: str = ""
+    lease_epoch: int = 0
+    world_revision: int = 0
+
+
+class ActionGateway:
+    """Centralized safety, lease, freshness, cancellation, and dry-run gate."""
+
+    def __init__(
+        self,
+        lease_manager: LeaseManager | None = None,
+        world_state: WorldStateStore | None = None,
+        cost_guard: CostGuard | None = None,
+        dry_run: bool = True,
+    ) -> None:
+        self.lease_manager: LeaseManager = lease_manager if lease_manager is not None else LeaseManager()
+        self.world_state: WorldStateStore = (
+            world_state if world_state is not None else WorldStateStore(dry_run=dry_run)
+        )
+        self.cost_guard: CostGuard | None = cost_guard
+        self.dry_run: bool = bool(dry_run)
+        self._cancel_lock = threading.RLock()
+        self._cancel_tokens: dict[str, threading.Event] = {}
+
+    def register_cancel_token(self, call_id: str) -> threading.Event:
+        """Create (or return existing) cancellation event registered under ``call_id``."""
+        with self._cancel_lock:
+            evt = self._cancel_tokens.get(call_id)
+            if evt is None:
+                evt = threading.Event()
+                self._cancel_tokens[call_id] = evt
+            return evt
+
+    def cancel_call(self, call_id: str) -> bool:
+        """Signal cancellation for ``call_id``. Returns True if a token was registered."""
+        with self._cancel_lock:
+            evt = self._cancel_tokens.get(call_id)
+            if evt is None:
+                evt = threading.Event()
+                evt.set()
+                self._cancel_tokens[call_id] = evt
+                return False
+            evt.set()
+            return True
+
+    def cancel_all_calls(self) -> int:
+        """Signal cancellation on all registered call tokens."""
+        with self._cancel_lock:
+            count = 0
+            for evt in self._cancel_tokens.values():
+                if not evt.is_set():
+                    evt.set()
+                    count += 1
+            return count
+
+    def _is_cancelled(self, intent: ActionIntent) -> bool:
+        if intent.cancel_event is not None and intent.cancel_event.is_set():
+            return True
+        with self._cancel_lock:
+            tok = self._cancel_tokens.get(intent.action_id)
+            if tok is not None and tok.is_set():
+                return True
+        return False
+
+    def dispatch(
+        self,
+        intent: ActionIntent,
+        executor: Callable[[], dict[str, Any]],
+    ) -> GatewayDecision:
+        """Validate ``intent`` through all 7 gates and execute ``executor`` if permitted."""
+        snap = self.world_state.snapshot()
+        epoch = self.lease_manager.epoch
+
+        # 1. CancelToken check
+        if self._is_cancelled(intent):
+            return GatewayDecision(
+                ok=False,
+                executed=False,
+                dry_run=bool(self.dry_run or intent.dry_run),
+                blocked_reason="CANCELLED",
+                detail={"ok": False, "reason": "CANCELLED"},
+                action_id=intent.action_id,
+                lease_epoch=epoch,
+                world_revision=snap.revision,
+            )
+
+        # 2. Emergency stop / Human lock check
+        if intent.source not in ("human", "emergency_stop"):
+            if self.lease_manager.emergency_stopped:
+                return GatewayDecision(
+                    ok=False,
+                    executed=False,
+                    dry_run=bool(self.dry_run or intent.dry_run),
+                    blocked_reason="EMERGENCY_STOPPED",
+                    detail={"ok": False, "reason": "EMERGENCY_STOPPED"},
+                    action_id=intent.action_id,
+                    lease_epoch=epoch,
+                    world_revision=snap.revision,
+                )
+            if self.lease_manager.human_locked:
+                return GatewayDecision(
+                    ok=False,
+                    executed=False,
+                    dry_run=bool(self.dry_run or intent.dry_run),
+                    blocked_reason="HUMAN_LOCKED",
+                    detail={"ok": False, "reason": "HUMAN_LOCKED"},
+                    action_id=intent.action_id,
+                    lease_epoch=epoch,
+                    world_revision=snap.revision,
+                )
+
+        # 3. ControlLease check
+        if intent.lease_id is not None or intent.lease_epoch is not None:
+            valid, lease_reason = self.lease_manager.is_valid(intent.lease_id, intent.lease_epoch)
+            if not valid:
+                return GatewayDecision(
+                    ok=False,
+                    executed=False,
+                    dry_run=bool(self.dry_run or intent.dry_run),
+                    blocked_reason=lease_reason,
+                    detail={"ok": False, "reason": lease_reason},
+                    action_id=intent.action_id,
+                    lease_epoch=self.lease_manager.epoch,
+                    world_revision=snap.revision,
+                )
+
+        # 4. Deadline freshness check
+        if intent.deadline_ns is not None and time.monotonic_ns() > intent.deadline_ns:
+            return GatewayDecision(
+                ok=False,
+                executed=False,
+                dry_run=bool(self.dry_run or intent.dry_run),
+                blocked_reason="DEADLINE_EXCEEDED",
+                detail={"ok": False, "reason": "DEADLINE_EXCEEDED"},
+                action_id=intent.action_id,
+                lease_epoch=epoch,
+                world_revision=snap.revision,
+            )
+
+        # 5. Active window staleness check
+        if (
+            intent.expected_hwnd is not None
+            and intent.expected_hwnd != 0
+            and snap.active_hwnd != 0
+            and intent.expected_hwnd != snap.active_hwnd
+        ):
+            return GatewayDecision(
+                ok=False,
+                executed=False,
+                dry_run=bool(self.dry_run or intent.dry_run),
+                blocked_reason="STALE_WINDOW",
+                detail={
+                    "ok": False,
+                    "reason": "STALE_WINDOW",
+                    "expected_hwnd": intent.expected_hwnd,
+                    "active_hwnd": snap.active_hwnd,
+                },
+                action_id=intent.action_id,
+                lease_epoch=epoch,
+                world_revision=snap.revision,
+            )
+
+        # 6. Revision staleness check
+        if (
+            intent.observed_revision is not None
+            and intent.max_revision_skew is not None
+            and (snap.revision - intent.observed_revision) > intent.max_revision_skew
+        ):
+            return GatewayDecision(
+                ok=False,
+                executed=False,
+                dry_run=bool(self.dry_run or intent.dry_run),
+                blocked_reason="STALE_WORLD_REVISION",
+                detail={
+                    "ok": False,
+                    "reason": "STALE_WORLD_REVISION",
+                    "observed_revision": intent.observed_revision,
+                    "current_revision": snap.revision,
+                    "max_revision_skew": intent.max_revision_skew,
+                },
+                action_id=intent.action_id,
+                lease_epoch=epoch,
+                world_revision=snap.revision,
+            )
+
+        # 7. Effective dry_run check (NEVER invoke executor)
+        eff_dry_run = self.dry_run or bool(intent.dry_run)
+        if eff_dry_run:
+            rev = self.world_state.record_event(
+                "action_dry_run",
+                {
+                    "action_id": intent.action_id,
+                    "source": intent.source,
+                    "capability": intent.capability,
+                    "target": intent.target,
+                },
+            )
+            return GatewayDecision(
+                ok=True,
+                executed=False,
+                dry_run=True,
+                blocked_reason="",
+                detail={
+                    "ok": True,
+                    "simulated": True,
+                    "dry_run": True,
+                    "capability": intent.capability,
+                    "target": intent.target,
+                    "arguments": dict(intent.arguments),
+                },
+                action_id=intent.action_id,
+                lease_epoch=self.lease_manager.epoch,
+                world_revision=rev,
+            )
+
+        # 8. Execute side-effect callback and record outcome
+        try:
+            res = dict(executor())
+        except Exception as exc:  # noqa: BLE001
+            err_msg = f"{type(exc).__name__}: {exc}"
+            ws_err = self.world_state.update(
+                control_owner=self.lease_manager.active_owner(),
+                lease_epoch=self.lease_manager.epoch,
+                last_action_ok=False,
+            )
+            self.world_state.record_event(
+                "action_error",
+                {"action_id": intent.action_id, "capability": intent.capability, "error": err_msg},
+            )
+            return GatewayDecision(
+                ok=False,
+                executed=True,
+                dry_run=False,
+                blocked_reason=f"EXECUTOR_ERROR:{type(exc).__name__}",
+                detail={"ok": False, "error": err_msg},
+                action_id=intent.action_id,
+                lease_epoch=self.lease_manager.epoch,
+                world_revision=ws_err.revision,
+            )
+
+        ok = bool(res.get("ok", True))
+        ws_after = self.world_state.update(
+            control_owner=self.lease_manager.active_owner(),
+            lease_epoch=self.lease_manager.epoch,
+            last_action_ok=ok,
+        )
+        self.world_state.record_event(
+            "action_executed",
+            {
+                "action_id": intent.action_id,
+                "source": intent.source,
+                "capability": intent.capability,
+                "ok": ok,
+            },
+        )
+        return GatewayDecision(
+            ok=ok,
+            executed=True,
+            dry_run=False,
+            blocked_reason="" if ok else str(res.get("reason", "ACTION_FAILED")),
+            detail=res,
+            action_id=intent.action_id,
+            lease_epoch=self.lease_manager.epoch,
+            world_revision=ws_after.revision,
+        )
+
+
+__all__ = [
+    "ActionGateway",
+    "ActionIntent",
+    "ControlLease",
+    "GatewayDecision",
+    "LeaseManager",
+    "PRIORITY_EMERGENCY_STOP",
+    "PRIORITY_HUMAN",
+    "PRIORITY_INTERACTIVE",
+    "PRIORITY_LIVE",
+    "PRIORITY_MACRO",
+    "PRIORITY_PLANNER",
+    "PRIORITY_SAFETY",
+    "WorldState",
+    "WorldStateStore",
+]

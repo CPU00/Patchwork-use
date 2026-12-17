@@ -240,6 +240,7 @@ class GeminiLiveProactiveSession:
         client_factory: Callable[..., Any] | None = None,
         api_key_resolver: ApiKeyResolver | None = None,
         default_proxy: str | None = None,
+        on_cancel_callback: Callable[[list[str]], None] | None = None,
     ) -> None:
         self.model = model
         self.api_version = api_version
@@ -253,6 +254,7 @@ class GeminiLiveProactiveSession:
             api_key_resolver if api_key_resolver is not None else resolve_api_key
         )
         self._default_proxy = default_proxy
+        self._on_cancel_callback: Callable[[list[str]], None] | None = on_cancel_callback
 
         self._lock = threading.Lock()
         self._events: list[ProactiveEvent] = []
@@ -273,6 +275,7 @@ class GeminiLiveProactiveSession:
         self._tool_handlers: dict[str, Callable[..., dict[str, Any]]] = {}
         self._resumption_handle: str | None = None
         self._in_flight_tools: dict[str, asyncio.Task[Any]] = {}
+        self._in_flight_cancel_events: dict[str, threading.Event] = {}
 
         self._connected: bool = False
         self._tier_used: KeyTier = default_tier
@@ -287,6 +290,11 @@ class GeminiLiveProactiveSession:
         self._last_error: str = ""
         self._key_masked: str = ""
         self._key_source: str = ""
+
+    def get_cancel_event(self, fc_id: str) -> threading.Event | None:
+        """Return the synchronous cancel ``threading.Event`` for an in-flight tool call, if any."""
+        with self._lock:
+            return self._in_flight_cancel_events.get(str(fc_id))
 
     def _emit_event(self, kind: ProactiveEventKind, payload: dict[str, Any]) -> None:
         ev = ProactiveEvent(ts=time.time(), kind=kind, payload=payload)
@@ -577,20 +585,48 @@ class GeminiLiveProactiveSession:
             self._emit_event("error", {"error": f"send_tool_response_failed:{exc}"})
         finally:
             if fc_id is not None:
-                self._in_flight_tools.pop(str(fc_id), None)
+                cid = str(fc_id)
+                self._in_flight_tools.pop(cid, None)
+                with self._lock:
+                    self._in_flight_cancel_events.pop(cid, None)
 
     def _cancel_tools(self, cancellation: Any) -> None:
-        for cid in getattr(cancellation, "ids", None) or []:
-            task = self._in_flight_tools.pop(str(cid), None)
+        cancelled_ids: list[str] = []
+        for cid_raw in getattr(cancellation, "ids", None) or []:
+            cid = str(cid_raw)
+            cancelled_ids.append(cid)
+            with self._lock:
+                evt = self._in_flight_cancel_events.get(cid)
+                if evt is None:
+                    evt = threading.Event()
+                    self._in_flight_cancel_events[cid] = evt
+                evt.set()
+            task = self._in_flight_tools.pop(cid, None)
             if task is not None and not task.done():
                 task.cancel()
+        if cancelled_ids and self._on_cancel_callback is not None:
+            try:
+                self._on_cancel_callback(list(cancelled_ids))
+            except Exception:  # noqa: BLE001
+                pass
 
     async def _cancel_all_tools(self) -> None:
+        cancelled_ids = list(self._in_flight_tools.keys())
         tasks = list(self._in_flight_tools.values())
         self._in_flight_tools.clear()
+        with self._lock:
+            for cid, evt in self._in_flight_cancel_events.items():
+                evt.set()
+                if cid not in cancelled_ids:
+                    cancelled_ids.append(cid)
         for t in tasks:
             if not t.done():
                 t.cancel()
+        if cancelled_ids and self._on_cancel_callback is not None:
+            try:
+                self._on_cancel_callback(list(cancelled_ids))
+            except Exception:  # noqa: BLE001
+                pass
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
 
@@ -653,6 +689,8 @@ class GeminiLiveProactiveSession:
                 if tc is not None:
                     for fc in getattr(tc, "function_calls", None) or []:
                         cid = str(getattr(fc, "id", "") or f"fc_{time.monotonic_ns()}")
+                        with self._lock:
+                            self._in_flight_cancel_events.setdefault(cid, threading.Event())
                         self._in_flight_tools[cid] = asyncio.create_task(
                             self._run_tool_call(session, fc)
                         )

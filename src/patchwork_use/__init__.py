@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 from .core import (
     INCIDENT_SCHEMA_V2,
@@ -11,6 +11,8 @@ from .core import (
     MODE_MAA,
     MODE_REPAIR,
     MODE_SKILL,
+    ActionGateway,
+    ActionIntent,
     ActionResult,
     ActionSpec,
     AdapterEvent,
@@ -18,6 +20,7 @@ from .core import (
     AutoCoordinateResolver,
     BudgetExceededError,
     ContentViewportPx,
+    ControlLease,
     CoordTransform,
     CostBudgetConfig,
     CostGuard,
@@ -26,6 +29,8 @@ from .core import (
     DistilledAnchor,
     DryRunInputBackend,
     FramePacket,
+    GatewayDecision,
+    GroundingCandidate,
     GroundingCascade,
     GroundingResult,
     GroundingRouter,
@@ -33,6 +38,7 @@ from .core import (
     InputMutex,
     KillSwitchMonitor,
     LearnedAnchorCache,
+    LeaseManager,
     LiveAutoloopArbitrator,
     LiveAutoloopConfig,
     LocalVLMConfig,
@@ -54,6 +60,8 @@ from .core import (
     VirtualDesktopBounds,
     VirtualDesktopPx,
     WindowClientPx,
+    WorldState,
+    WorldStateStore,
     compute_image_phash,
     default_env_file,
     default_work_home,
@@ -144,6 +152,8 @@ from .telemetry import ReadOnlySqliteObserver, ServerObserver, TelemetryProvider
 
 __all__ = [
     "__version__",
+    "ActionGateway",
+    "ActionIntent",
     "ActionResult",
     "ActionSpec",
     "AdapterEvent",
@@ -153,6 +163,7 @@ __all__ = [
     "BudgetExceededError",
     "ColorMatchRecognizer",
     "ContentViewportPx",
+    "ControlLease",
     "CoordTransform",
     "CostBudgetConfig",
     "CostGuard",
@@ -163,10 +174,12 @@ __all__ = [
     "DryRunInputBackend",
     "FeatureMatchRecognizer",
     "FramePacket",
+    "GatewayDecision",
     "GeminiDecision2Engine",
     "GeminiEmbedding2Memory",
     "GeminiLiveDriver",
     "GeminiLiveProactiveSession",
+    "GroundingCandidate",
     "GroundingCascade",
     "GroundingResult",
     "GroundingRouter",
@@ -177,6 +190,7 @@ __all__ = [
     "InputMutex",
     "KillSwitchMonitor",
     "LearnedAnchorCache",
+    "LeaseManager",
     "LiveAutoloopArbitrator",
     "LiveAutoloopConfig",
     "LocalVLMConfig",
@@ -256,6 +270,8 @@ __all__ = [
     "Win32SendInputDriver",
     "WinRtOcrBackend",
     "WindowClientPx",
+    "WorldState",
+    "WorldStateStore",
     "bgr_ndarray_to_pil",
     "check_uipi_compatibility",
     "compute_image_phash",

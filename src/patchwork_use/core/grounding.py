@@ -29,7 +29,7 @@ import urllib.request
 from PIL import Image
 
 from .config import ApiKeyResolver, KeyTier, mask_key, normalize_proxy_env, resolve_api_key
-from .distiller import LearnedAnchorCache
+from .distiller import DistilledAnchor, LearnedAnchorCache
 
 
 def _default_cache_root() -> Path:
@@ -110,6 +110,17 @@ class GroundingResult:
     latency_ms: float = 0.0
     raw_output: str = ""
     reason: str = ""
+
+
+@dataclass(slots=True)
+class GroundingCandidate:
+    """Unverified VLM grounding candidate awaiting post-action verification before promotion."""
+
+    target_desc: str
+    x_norm: int
+    y_norm: int
+    tier: GroundingTier
+    image: Image.Image | None = None
 
 
 @dataclass(slots=True)
@@ -1254,6 +1265,7 @@ class AutoCoordinateResolver:
         enable_roi_zoom: bool = False,
         roi_zoom_half_span_norm: int = 150,
         auto_promote_anchor: bool = False,
+        auto_promote: bool | None = None,
     ) -> None:
         self.anchor_cache = anchor_cache
         self.uia_provider = uia_provider
@@ -1264,7 +1276,31 @@ class AutoCoordinateResolver:
         self.enable_deixis = enable_deixis
         self.enable_roi_zoom = enable_roi_zoom
         self.roi_zoom_half_span_norm = max(30, min(400, int(roi_zoom_half_span_norm)))
-        self.auto_promote_anchor = auto_promote_anchor
+        self.auto_promote_anchor = bool(auto_promote) if auto_promote is not None else bool(auto_promote_anchor)
+        self.last_candidate: GroundingCandidate | None = None
+
+    def _record_candidate_and_maybe_promote(
+        self,
+        target_desc: str | None,
+        pil_img: Image.Image | None,
+        res: GroundingResult,
+    ) -> None:
+        if (
+            target_desc
+            and target_desc.strip()
+            and res.ok
+            and res.x_norm is not None
+            and res.y_norm is not None
+        ):
+            self.last_candidate = GroundingCandidate(
+                target_desc=target_desc.strip(),
+                x_norm=res.x_norm,
+                y_norm=res.y_norm,
+                tier=res.tier,
+                image=pil_img,
+            )
+            if self.auto_promote_anchor and self.anchor_cache is not None and pil_img is not None:
+                self.anchor_cache.promote(target_desc, pil_img, res.x_norm, res.y_norm)
 
     def _maybe_promote(
         self,
@@ -1272,17 +1308,30 @@ class AutoCoordinateResolver:
         pil_img: Image.Image | None,
         res: GroundingResult,
     ) -> None:
-        if (
-            self.auto_promote_anchor
-            and self.anchor_cache is not None
-            and pil_img is not None
-            and target_desc
-            and target_desc.strip()
-            and res.ok
-            and res.x_norm is not None
-            and res.y_norm is not None
-        ):
-            self.anchor_cache.promote(target_desc, pil_img, res.x_norm, res.y_norm)
+        self._record_candidate_and_maybe_promote(target_desc, pil_img, res)
+
+    def confirm_and_promote(
+        self,
+        candidate: GroundingCandidate | None = None,
+        *,
+        verified: bool = True,
+        uia_name: str = "",
+        ocr_text: str = "",
+    ) -> DistilledAnchor | None:
+        """Promote a VLM grounding candidate to ``anchor_cache`` ONLY when ``verified=True``."""
+        if not verified or self.anchor_cache is None:
+            return None
+        cand = candidate if candidate is not None else self.last_candidate
+        if cand is None or cand.image is None or not cand.target_desc.strip():
+            return None
+        return self.anchor_cache.promote(
+            cand.target_desc,
+            cand.image,
+            cand.x_norm,
+            cand.y_norm,
+            uia_name=uia_name,
+            ocr_text=ocr_text,
+        )
 
     def resolve(
         self,
@@ -1490,6 +1539,7 @@ __all__ = [
     "DeixisConfig",
     "DeixisLocalClient",
     "DeixisVariant",
+    "GroundingCandidate",
     "GroundingCascade",
     "GroundingResult",
     "GroundingRouter",
