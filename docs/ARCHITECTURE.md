@@ -1,0 +1,261 @@
+# Patchwork-Use Architecture & Protocol Specification
+
+This document describes the 5-layer heterogeneous multimodal pipeline, the 4-state Arbitrator FSM, `gemini-4-live` WebSocket protocol engineering details, MAD frame-diff deduplication, and the `patchwork.incident_bundle/v2` four-signal evidence schema.
+
+---
+
+## 1. Five-Layer Pipeline Overview
+
+Patchwork-Use separates perception, routing, memory, grounding, and actuation into decoupled layers so each model operates in its sweet spot with **0 GB local VRAM** by default.
+
+```mermaid
+flowchart LR
+    subgraph L0["Layer 0: Capture & Time-Slice Bus"]
+        CAP["PerMonitorV2 HWND / mss Capture"] --> ENC["ffmpeg 1280x720@5fps<br/>(h264_amf / h264_nvenc / libx264)"]
+        ENC --> CLIP["Rolling 15-60s clip_NNN.mp4"]
+        SIG["App Logs + Telemetry + Read-Only DB Diff"] --> TSP["TimeSlicePacket [t_start, t_end]"]
+        CLIP --> TSP
+    end
+
+    subgraph CLOUD["4-Tier Cloud Core (Free-First -> Paid Fallback)"]
+        L1A["Layer 1A: gemini-decision-2<br/>Single-Frame Typed Router (~812ms)"]
+        L1B["Layer 1B: gemini-decision-2<br/>Batch Video QA (15-100+ checks / 1 prefill)"]
+        L2["Layer 2: gemini-4-live<br/>Persistent Proactive Video WS"]
+        L3["Layer 3: gemini-embedding-2<br/>768-D MRL Video Memory (SQLite)"]
+        L4["Layer 4: gemini-robotics-er-2-preview<br/>Surgical [y,x] Grounding (or Local VLM)"]
+    end
+
+    subgraph CTRL["Layer 5: Control, Safety & Evidence"]
+        ARB["Arbitrator FSM + InputMutex + KillSwitch + CostGuard"]
+        ACT["SkillAdapter (Win32/UIA · HTTP RPC · Playwright · ADB)"]
+        INC["patchwork.incident_bundle/v2"]
+    end
+
+    CAP --> L1A
+    CAP --> L2
+    TSP --> L1B
+    TSP --> L3
+    L1A --> ARB
+    L2 <-->|"NON_BLOCKING tools"| ARB
+    L3 -->|"cosine >= 0.96 StuckLoop"| ARB
+    ARB --> L4
+    L4 --> ACT
+    ARB --> ACT
+    L1B --> INC
+    ARB --> INC
+```
+
+### Layer-by-Layer Contracts
+
+1. **Layer 0 — Capture & Time-Slice Bus**
+   - Captures the target window at native resolution using DPI-aware (`PerMonitorV2`) HWND capture or `mss` / DXGI (`dxcam`).
+   - Pipes raw frames into `ffmpeg` downsampled to `1280x720 @ 5fps`, preferring hardware encoders (`h264_amf`, `h264_nvenc`) with automatic `libx264` fallback.
+   - Emits rolling `15–60s` MP4 clips and binds each clip to a `TimeSlicePacket` over the monotonic interval `[t_start, t_end]` alongside application logs, structured telemetry events, and read-only SQLite row deltas.
+
+2. **Layer 1 — `gemini-decision-2` Fast Typed Router & Batch Video QA**
+   - **Billing**: Free-first (`10K RPD`) → Paid fallback (`140K RPD`, `$0.10 / 1M` input tokens, `$0` output tokens).
+   - **Mode A (Single-Frame Warm Router, `~812 ms`)**: Evaluates 10–20 strongly typed questions (`noul` boolean, `choice` enum, `score` float) in one call, eliminating brittle regex/JSON extraction.
+   - **Mode B (Batch Video QA, `~2,510 ms`)**: Feeds `[clip_NNN.mp4 + telemetry summary + DB diff]` as a single prefill and evaluates `15–100+` QA assertions concurrently (transient error toasts, loading freezes, visual corruption, UI/DB desynchronization).
+   - **Implementation note**: String questions passed to `extra_questions` should always be normalized into typed `NoulQuestionParam` objects to prevent schema validation errors.
+
+3. **Layer 2 — `gemini-4-live` Persistent Proactive Observer**
+   - **Billing**: Free-first (**UNLIMITED RPD**) → Paid fallback.
+   - Maintains **1 persistent WebSocket** per session (avoiding the `~2.3s` handshake overhead and context loss of 1-shot connections).
+   - Streams video frames continuously with `Proactive Video` enabled and dispatches `NON_BLOCKING` tool calls to the Arbitrator.
+
+4. **Layer 3 — `gemini-embedding-2` Multimodal Video Memory & Stuck Detection**
+   - **Billing**: Free-first (`1K RPD`) → Paid fallback.
+   - Embeds native video clips (`<=120s`) directly into `768-D` Matryoshka Representation Learning (MRL) vectors stored as `float32` BLOBs in a single-file SQLite database (`vector_memory.db`, zero external vector DB required).
+   - **Stuck-Loop Detection**: Computes cosine similarity between consecutive clips `clip_NNN` and `clip_{NNN-1}`. When `cosine >= 0.96`, raises a `StuckLoop` signal to the Arbitrator to break out of loops or transition to `MODE_REPAIR`.
+   - **Short-clip guard**: Clips smaller than `1024 B` or containing 0 frames automatically degrade to text embedding inside a `try/except` guard so an empty segment never aborts a session.
+
+5. **Layer 4 — `gemini-robotics-er-2-preview` Surgical Spatial Grounding**
+   - **Billing**: Free-first (**20 RPD — conserve strictly!**) → Paid fallback, or OpenAI-compatible local VLM fallback (`Deixis` / `UI-TARS` / `Qwen2.5-VL` via `llama-server`).
+   - Outputs normalized `[y, x]` coordinates in `0..1000` space, converted by the grounding adapter to client-window `(x, y)` pixels.
+   - **Discipline**: Never invoke Layer 4 for hotkeys, fixed menus, or deterministic scripts. Reserve it exclusively for novel, dynamic, or uncalibrated UI targets.
+
+6. **Layer 5 — Deterministic Actuation Fabric & Safety Guards**
+   - Implements the composable Layer-5 Actuation Fabric ([RFC-001](RFC-001-ACTUATION-FABRIC.md), shipped in `v0.1.0`):
+     - **6-Space Geometry Engine** (`patchwork_use.core.coords` — `core/coords.py`): Typed transforms across `VirtualDesktopPx` (negative multi-monitor safe), `MonitorLocalPx` (DPI-aware), `WindowClientPx`, `ContentViewportPx` (letterbox-stripped), `Normalized1000`, and `RelativeAnchor`, plus `localized_roi_mad`.
+     - **7-Tier Coordinate Resolver & Skill Distiller** (`core/grounding.py`, `core/distiller.py`): `AutoCoordinateResolver` (`anchor_cache → uia → template → ocr → som → robotics_er2 (+ coarse-to-fine ROI zoom) → deixis / direct`) backed by `LearnedAnchorCache` (64-bit dHash + pure-NumPy FFT NCC `<5 ms` local replay and drift invalidation).
+     - **Modern Win32 `SendInput` HAL** (`adapters/input_win32.py`): `Win32SendInputDriver` with `MOUSEEVENTF_VIRTUALDESK`, hardware scancodes, UTF-16 `KEYEVENTF_UNICODE`, exception-safe `key_chord`, cubic Bezier drags, UIPI compatibility checks, and Tier S3 `PostMessageW`/`SendMessageW`.
+     - **Bidirectional `MaaFramework` Bridge** (`adapters/maa_bridge.py`): `MaaFrameworkAdapter` (`Patchwork → MaaFramework`), `PatchworkGroundingRecognition` / `PatchworkDecisionRecognition` / `PatchworkLiveEscapeAction` (`MaaFramework → Patchwork`), and `PipelineSchemaConverter`.
+     - **Zero-Dep `MacroGraph` Engine & Browser Adapter** (`macros/`, `adapters/playwright_adapter.py`): Declarative `MacroGraph` / `MacroRunner` / `MacroSkillAdapter` with `interrupt` popup priority and `WaitFreezeSpec` stability barriers, plus Tier S1 `PlaywrightAdapter` for semantic DOM/SoM automation.
+   - Every synthetic input passes through `dry_run_input` (default `True`), `InputMutex`, and `KillSwitchMonitor`.
+
+---
+
+## 2. Four-State Arbitrator FSM
+
+A single Arbitrator owns the global state machine and the `InputMutex` token so deterministic adapters and the live VLM observer can never contend for the cursor or keyboard.
+
+```mermaid
+stateDiagram-v2
+    [*] --> MODE_SKILL : Start workflow
+    MODE_SKILL --> MODE_LIVE : Adapter timeout / unknown modal / takeover requested
+    MODE_LIVE --> MODE_SKILL : Recovery complete / delegate deterministic skill
+    MODE_SKILL --> MODE_REPAIR : Fatal telemetry error / repeated failure / anomaly confirmed
+    MODE_LIVE --> MODE_REPAIR : Unrecoverable state / StuckLoop / max exploration steps
+    MODE_REPAIR --> MODE_SKILL : Fix verified & retest queued
+    MODE_REPAIR --> MODE_LIVE : Live retest queued
+    MODE_SKILL --> MODE_HUMAN : KillSwitch (Esc x2 or physical mouse move)
+    MODE_LIVE --> MODE_HUMAN : KillSwitch (Esc x2 or physical mouse move)
+    MODE_REPAIR --> MODE_HUMAN : KillSwitch
+    MODE_HUMAN --> MODE_SKILL : Explicit operator resume
+    MODE_HUMAN --> MODE_LIVE : Explicit operator resume
+```
+
+| State | Input Token Holder | `SkillAdapter` Status | `gemini-4-live` Status | Entry Conditions | Exit Conditions |
+|---|---|---|---|---|---|
+| **`MODE_SKILL`** | Active `SkillAdapter` | Running deterministic workflow | **Read-only spectator** (`0.5 FPS`, `thinking_level="minimal"`; input tools return `INPUT_LOCKED_BY_MODE`) | Session start or `MODE_REPAIR` retest pass | Task complete, adapter error/timeout, proactive anomaly, or KillSwitch |
+| **`MODE_LIVE`** | `gemini-4-live` (proxied through Arbitrator) | **Stopped & released** (must confirm stopped before token transfer) | **Active driver** (`1.0 FPS`, `thinking_level="low"`/`"medium"`, input & skill-delegation tools enabled) | Exploratory flow with no deterministic script, or recovery from unexpected modal | Goal reached → `MODE_SKILL`, unrecoverable / max steps (default `25`) → `MODE_REPAIR`, or KillSwitch |
+| **`MODE_REPAIR`** | **None (all synthetic input frozen)** | Stopped | Paused / low-cost keepalive or graceful disconnect with resumption handle | Confirmed visual anomaly, `StuckLoop`, unhandled exception in telemetry, or backend error | Fix applied, offline regression test passing, target restarted → resume retest |
+| **`MODE_HUMAN`** | **Human operator (100% control)** | Immediately force-stopped | Input tools revoked and muted | `KillSwitchMonitor` detects **`Esc×2` (<600 ms)** or **physical mouse movement (>80 px)** | Only via explicit human `resume` command |
+
+### Hard Concurrency & Safety Invariants
+
+1. **Strict Single-Token `InputMutex`**: Before transitioning from `MODE_SKILL` to `MODE_LIVE`, the Arbitrator waits until the active `SkillAdapter` confirms `Stopped` (force-stopping after a 3-second timeout) before issuing the input token to the live driver.
+2. **Temporary Skill Borrowing**: While in `MODE_LIVE`, the observer can invoke a deterministic sub-skill (e.g., a fast macro or batch sequence) via a `NON_BLOCKING` tool. The Arbitrator temporarily lends the token to the `SkillAdapter` and automatically returns control to `MODE_LIVE` when it completes.
+3. **Hard Input Gate**: All input-mutating tools (`click_norm`, `key_action`, `drag_norm`, `scroll`) return `{"ok": false, "reason": "INPUT_LOCKED_BY_MODE"}` in `MODE_SKILL`, `MODE_REPAIR`, and `MODE_HUMAN`.
+4. **Budget Circuit Breakers (`CostGuard`)**:
+   - Tracks real-time per-tier `usage_metadata` (`input_text`, `input_image`, `input_audio`, `output_text`, `output_audio`, `thinking`).
+   - Enforces **`$2.00/session`** and **`$10.00/day`** hard caps (persisted locally so restarts cannot bypass daily limits).
+   - Triggers automatic `StuckLoop` escalation if 5 consecutive clicks land within a 30 px radius while frame `MAD < 2.0`.
+
+---
+
+## 3. `gemini-4-live` Protocol Engineering Notes
+
+Production runs against `google-genai >= 2.3.0` uncovered five essential WebSocket protocol constraints:
+
+1. **Include `Modality.AUDIO` + `output_audio_transcription` to Avoid `1007` Rejection**
+   - `gemini-4-live` is an audio-native live model; requesting `response_modalities=["TEXT"]` alone can trigger WebSocket error `1007`.
+   - Set `response_modalities=[types.Modality.AUDIO]` alongside `output_audio_transcription=types.AudioTranscriptionConfig()`.
+   - Discard incoming PCM audio bytes in the driver (unless debugging) and drive all control flow through structured `tool_call` events. Instruct the model in `system_instruction` to stay completely silent on normal frames so high-cost audio output tokens stay near zero.
+
+2. **Enable `Proactive Video`**
+   - Configure `proactivity=types.ProactivityConfig(proactive_audio=True, proactive_video=True)` and `turn_coverage="TURN_INCLUDES_AUDIO_ACTIVITY_AND_ALL_VIDEO"`.
+   - On normal frames the model emits zero output and zero interruptions; when an anomaly appears (unexpected modal, freeze, error banner, rendering glitch), it proactively emits a `tool_call`.
+
+3. **Break Past the ~2-Minute Uncompressed Limit with `SlidingWindow` Compression**
+   - Uncompressed audio/video streams hit the 128K context limit in roughly 2 minutes.
+   - Enable `context_window_compression=types.ContextWindowCompressionConfig(sliding_window=types.SlidingWindow(target_tokens=32768))` to run arbitrarily long sessions while cutting per-tool-call recomputation cost by ~75%.
+
+4. **Handle `GoAway` Seamlessly via `SessionResumptionConfig`**
+   - Persist the latest session resumption handle and pass `session_resumption=types.SessionResumptionConfig(handle=saved_handle)`.
+   - When the server sends a `GoAway` frame, reconnect within ~1 second using the saved handle without losing session continuity.
+
+5. **Declare All Tools `NON_BLOCKING`**
+   - Set `behavior="NON_BLOCKING"` on every `FunctionDeclaration` so video streaming never stalls while an actuator executes.
+   - Track turn lifecycle via `interaction_status` (`IN_PROGRESS` / `IDLE`) rather than relying solely on `turn_complete`.
+
+### Reference Connection Configuration
+
+```python
+import os
+from google import genai
+from google.genai import types
+
+client = genai.Client(api_key=os.environ["GEMINI_API_KEY_FREE"])
+
+config = types.LiveConnectConfig(
+    response_modalities=[types.Modality.AUDIO],
+    output_audio_transcription=types.AudioTranscriptionConfig(),
+    thinking_config=types.ThinkingConfig(thinking_level="minimal"),
+    proactivity=types.ProactivityConfig(
+        proactive_audio=True,
+        proactive_video=True,
+    ),
+    context_window_compression=types.ContextWindowCompressionConfig(
+        sliding_window=types.SlidingWindow(target_tokens=32768),
+    ),
+    session_resumption=types.SessionResumptionConfig(handle=saved_handle),
+    system_instruction=types.Content(parts=[types.Part(text=SYSTEM_PROMPT)]),
+    tools=[types.Tool(function_declarations=TOOL_DECLARATIONS)],
+)
+```
+
+---
+
+## 4. MAD Frame-Diff Deduplication & Coordinate Grid
+
+To minimize bandwidth and video input tokens (`~258 tokens/frame` at `768x768` JPEG quality 75):
+
+- **Adaptive Frame Rate**:
+  - `MODE_SKILL` (spectator): **`0.5 FPS`** (1 frame every 2 seconds).
+  - `MODE_LIVE` (active driver): **`1.0 FPS`**.
+- **MAD Frame-Diff Deduplication**:
+  - Before uploading a frame, compute the Mean Absolute Difference (MAD) between a downscaled thumbnail of the current frame and the last transmitted frame.
+  - If `MAD < 1.5` and the heartbeat interval (`10s`) has not elapsed, **skip upload**. Static freezes are caught by the local watchdog timer combined with the 10-second heartbeat frame.
+  - This cuts video input tokens by **40%–60%** during idle screens, loading bars, and dialogs.
+- **Optional `10×10` Normalized Grid Overlay (`MODE_LIVE` only)**:
+  - Overlay a subtle `0.0..1.0` crosshair grid (step `0.1`, 1 px, alpha `0.25`) only when in `MODE_LIVE` to improve coarse pointing accuracy to `<15 px` at 1080p.
+  - Never draw the grid in `MODE_SKILL` spectator mode so it never interferes with visual anomaly detection.
+
+---
+
+## 5. Four-Signal Evidence Schema (`patchwork.incident_bundle/v2`)
+
+Whenever an anomaly triggers `MODE_REPAIR`, the Arbitrator snapshots a monotonically aligned `[t_start, t_end]` evidence bundle combining **four independent signals** so downstream engineers or coding agents can triangulate root cause without guessing:
+
+```json
+{
+  "schema": "patchwork.incident_bundle/v2",
+  "incident_id": "inc_20261217_011500_001",
+  "session_id": "sess_20261217_010000",
+  "timestamp_utc_ms": 1797469500120,
+  "window_monotonic_s": [142.30, 162.30],
+  "trigger_source": "adapter_on_error | proactive_video | stuck_loop_cosine | telemetry_exception | backend_error",
+  "mode_before_incident": "MODE_SKILL | MODE_LIVE",
+  "signal_1_video": {
+    "clip_path": "clips/clip_007.mp4",
+    "keyframe_path": "artifacts/keyframe.png",
+    "observer_symptom": "Checkout confirmation modal stayed in loading spinner for 18s",
+    "observer_expected": "Receipt banner should appear within 3s",
+    "decision_audit": {
+      "visual_score": 0.42,
+      "transient_error_toast": true,
+      "ui_unresponsive_or_stuck": true
+    },
+    "embedding_cosine_prev": 0.981
+  },
+  "signal_2_app_logs": {
+    "log_slice_path": "artifacts/app_log_slice.log",
+    "error_lines": [
+      "ERROR [CheckoutController] NullReferenceException while rendering receipt summary"
+    ]
+  },
+  "signal_3_telemetry": {
+    "telemetry_slice_path": "artifacts/telemetry_slice.ndjson",
+    "exceptions": [
+      {
+        "type": "NullReferenceException",
+        "source": "CheckoutController.RenderReceipt",
+        "ts_utc_ms": 1797469498910
+      }
+    ],
+    "rpc_errors": [
+      {"endpoint": "POST /api/v1/orders/confirm", "status": 500, "elapsed_ms": 14.2}
+    ]
+  },
+  "signal_4_db_diff": {
+    "db_path": "app_state.db",
+    "read_mode": "ro",
+    "tables_touched": ["orders", "inventory_ledger"],
+    "row_deltas": {"orders": "+1", "inventory_ledger": "0"}
+  },
+  "adapter_context": {
+    "adapter_name": "Win32DesktopAdapter",
+    "task_name": "CheckoutFlow",
+    "failed_step": "WaitReceiptBanner",
+    "recent_actions": [
+      {"t_ms": 1797469495000, "actor": "skill", "action": "click_norm(500, 720)"}
+    ]
+  },
+  "cost_snapshot": {
+    "tier_used": "free",
+    "fallback_reason": null,
+    "session_usd": 0.0
+  }
+}
+```

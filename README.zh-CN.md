@@ -1,0 +1,226 @@
+# Patchwork-Use
+
+> **异构编排胜过单一大模型堆砌 —— 让每个模型做自己最擅长的事。**
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776AB.svg)](https://www.python.org/)
+[![Topic: gemini](https://img.shields.io/badge/topic-gemini-4285F4.svg)](https://github.com/CPU00/Patchwork-Use)
+[![Topic: gemini-api](https://img.shields.io/badge/topic-gemini--api-34A853.svg)](https://github.com/CPU00/Patchwork-Use)
+[![Zero Local VRAM](https://img.shields.io/badge/本地显存-0%20GB-brightgreen.svg)](#核心理念)
+
+[English](README.md) | **简体中文** | [GitHub 仓库](https://github.com/CPU00/Patchwork-Use)
+
+**Patchwork-Use** 是一个异构多模型 Computer-Use 与多模态自动化质检编排框架。它不强迫单个笨重昂贵的 VLM 既轮询截图又硬点快捷键，而是将五个专精层编排在一起——融合连续视频流、亚秒级强类型路由、原生视频向量记忆、外科手术式空间定位与确定性本地执行器——默认 **0 GB 本地显存占用**、**全线 Free-First 优先**。
+
+---
+
+## 核心理念
+
+传统 Computer-Use 代理普遍采用 **单体截图轮询循环（Monolithic Screenshot-Polling Loop）**：截一张图 → 送进重型 VLM → 解析脆弱的 JSON → 点一下 → 等待 → 循环。这套范式在复杂桌面软件、富交互 Web 应用或 3D/多媒体场景中会迅速暴露出高延迟、高显存、高费用与漏检瞬态画面的结构性瓶颈。
+
+**Patchwork-Use** 采用 **异构专精编排（Heterogeneous Specialist Orchestration）** 取而代之：
+
+| 维度 | 传统单体截图轮询 VLM | Patchwork-Use（异构五层编排） |
+|---|---|---|
+| **本地 GPU / 显存** | 本地跑 VLM 需占 4–24 GB 显存（与目标应用争抢资源） | 默认 **0 GB 本地显存**（全云端编排，按需开启本地 VLM 兜底） |
+| **时序可见性** | 仅看单步静态截图，必然漏掉一闪而过的 Toast 报错、闪烁与卡顿 | **连续 720p@5fps 滚动录像** ＋ 持久 WebSocket 主动视频观察 |
+| **路由与质检延迟** | 多秒自由文本生成 ＋ 脆弱的正则/JSON 解析 | **`~812 ms`** 强类型 `noul`/`choice`/`score` 路由 ＋ **单次 Prefill 批量视频断言** |
+| **死循环检测** | 反复空点同一失效按钮直至烧光 Token 预算 | **原生 768 维视频向量**（`cosine >= 0.96` 触发）＋ MAD 帧差分去重 |
+| **执行效率** | 连快捷键和固定流程都消耗 VLM 推理 | **确定性执行器优先**（Win32/UIA、Playwright、ADB、HTTP RPC）；仅对新奇动态 UI 调用空间定位 |
+| **安全与成本控制** | 费用无上限；键鼠抢占冲突 | **默认 `dry_run_input=True`**、`InputMutex` 互斥锁、`KillSwitchMonitor` 急停、硬美元熔断 |
+
+---
+
+## 前置条件与全层可替换性
+
+### 最低门槛：只需 1 个 Google AI Studio 免费 API Key
+
+要跑通全部 4 层云端多模态模型，**最低只需要 1 个 Google AI Studio 免费 API Key**（`GEMINI_API_KEY_FREE` 或 `GEMINI_API_KEY`）。
+
+- **全线 Free-First → Paid 自动回退**：4 个云端层默认全部先走 `GEMINI_API_KEY_FREE`。当某层遇到 HTTP `429` / 配额耗尽 / 限流错误时，自动平滑回退到可选的 `GEMINI_API_KEY_PAID`，并在用量日志中精确记录 `tier_used` 与 `fallback_reason`。
+- **硬美元熔断器**：内置 `CostGuard` 实时累计各层 Token 账单，默认施加 **`$2.00/会话`** 与 **`$10.00/日`** 硬顶熔断，杜绝无人值守脚本超支。
+- **零 Key 离线模式**：无需任何 API Key 即可离线运行状态机、干跑执行器、费用熔断与自定义适配器自检。
+
+### 全层无缝替换矩阵（Drop-In Substitute Matrix）
+
+每一层都解耦在清晰的 Python 接口之后。你可以开箱即用默认的 4 模型 Gemini 云端组合，也可以按需将任意一层替换为自己的云端或本地后端：
+
+| 层级 | 职责 | 默认后端 | 免费配额 / 策略 | 可无缝替换方案 |
+|---|---|---|---|---|
+| **Layer 0** | 抓帧与时间切片编码 | `ffmpeg`（`h264_amf` / `h264_nvenc` / `libx264`）＋ `mss` / DPI 感知 HWND 抓帧 | 本地（`$0`） | `dxcam`（DXGI）、PipeWire/Wayland 抓帧、macOS `screencapture` |
+| **Layer 1** | 快速强类型路由与批量视频 QA | `gemini-decision-2`（Mode A 单帧强类型 `noul`/`choice`/`score`；Mode B 单次 Prefill 15–100+ 视频断言） | Free **10K RPD** → Paid 回退 | 任意快速 VLM 或结构化输出分类器（Gemini Flash、Qwen-VL、本地分类器） |
+| **Layer 2** | 持久主动视觉观察器 | `gemini-4-live`（单条持久 WebSocket、`Proactive Video`、滑动窗口压缩、`GoAway` 断点续传、`NON_BLOCKING` 工具） | Free **UNLIMITED RPD** → Paid 回退 | 定时帧轮询观察器、OpenAI Realtime API 驱动 |
+| **Layer 3** | 多模态视频记忆与死循环检测 | `gemini-embedding-2`（原生 `<=120s` 视频 → 768 维 MRL 写入 SQLite `vector_memory.db`，`cosine >= 0.96` 告警） | Free **1K RPD** → Paid 回退 | CLIP / SigLIP / Jina-CLIP ＋ 关键帧抽样 |
+| **Layer 4** | 外科手术式空间定位 | `gemini-robotics-er-2-preview`（`0..1000` `[y, x]` 归一化坐标；**极度稀缺，仅留给新奇/动态 UI**） | Free **20 RPD** → Paid 回退 | 内置 OpenAI 兼容本地 VLM 回退（经 `llama-server` 运行 `Deixis` / `UI-TARS` / `Qwen2.5-VL`） |
+| **Layer 5** | 确定性执行织网（Actuation Fabric） | `Win32SendInputDriver`、`Win32DesktopAdapter`、`MaaFrameworkAdapter`、`PlaywrightAdapter`、`MacroGraph`、`HttpRpcAdapter` | 本地（`$0`） | 自定义 `SkillAdapter`、经 MaaFramework 接入 ADB / Linux / 手柄、外部 CV 守护进程 |
+
+> **Layer 4 黄金铁律**：绝不要把空间定位配额浪费在快捷键、固定弹窗或确定性流程上；只把 Layer 4 留给真正动态、新奇或未校准的 UI 目标。
+
+---
+
+## 五层架构总览
+
+```mermaid
+flowchart LR
+    subgraph L0["Layer 0: 抓帧与时间切片总线"]
+        WIN["DPI 感知窗口抓帧"] --> FF["ffmpeg 1280x720@5fps (h264_amf / h264_nvenc / libx264)"]
+        FF --> CLIP["滚动 15-60s 视频切片"]
+        TEL["应用日志 + 遥测流 + 只读 SQLite Diff"] --> TSP["TimeSlicePacket"]
+        CLIP --> TSP
+    end
+
+    subgraph AI["四层云端多模态内核 (0 GB 本地显存 · Free-First)"]
+        L1A["Layer 1A: gemini-decision-2<br/>热连接强类型路由 (~812ms)"]
+        L1B["Layer 1B: gemini-decision-2<br/>批量视频 QA (单次 Prefill 15-100+ 断言)"]
+        L2["Layer 2: gemini-4-live<br/>持久 Proactive Video WS + NON_BLOCKING 工具"]
+        L3["Layer 3: gemini-embedding-2<br/>768 维 MRL 视频记忆 (SQLite)"]
+        L4["Layer 4: gemini-robotics-er-2-preview<br/>外科手术式 [y,x] 定位 (或本地 VLM)"]
+    end
+
+    subgraph L5["Layer 5: 仲裁器、执行器与证据包"]
+        ARB["四态仲裁器 FSM + InputMutex + KillSwitch"]
+        ACT["确定性执行器<br/>(Win32/UIA · HTTP RPC · Playwright · ADB)"]
+        MEM["死循环检测器 (cosine >= 0.96)"]
+        INC["patchwork.incident_bundle/v2"]
+    end
+
+    WIN --> L1A
+    WIN --> L2
+    TSP --> L1B
+    TSP --> L3
+    L1A --> ARB
+    L2 --> ARB
+    ARB --> L4
+    L4 --> ACT
+    ARB --> ACT
+    L3 --> MEM
+    MEM --> ARB
+    L1B --> INC
+    ARB --> INC
+```
+
+完整的四态仲裁器状态机、`gemini-4-live` 协议工程避坑、MAD 帧差分去重与 `patchwork.incident_bundle/v2` 四路证据包规范，请参见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
+
+---
+
+## 已交付的 Layer-5 执行织网（Actuation Fabric · `v0.1.0`）
+
+除 4 层云端大脑外，`v0.1.0` 已完整交付可组合的 **Layer-5 执行织网**（[RFC-001](docs/RFC-001-ACTUATION-FABRIC.md)），全程零强制重依赖：
+
+- **六空间几何引擎（`core/coords.py`）与 7 级 `AutoCoordinateResolver`（`core/grounding.py`）**：强类型覆盖 `VirtualDesktopPx`（支持负坐标多屏虚拟桌面）、`MonitorLocalPx`（DPI 感知）、`WindowClientPx`、`ContentViewportPx`（自动去黑边）、`Normalized1000` 与 `RelativeAnchor`；7 级级联定位（`anchor_cache → uia → template → ocr → som → robotics_er2（含由粗到精 ROI 放大）→ deixis / direct`）。
+- **技能蒸馏编译器（`core/distiller.py`）**：将经过验证的 VLM 点击自动蒸馏为持久化的 64 位 dHash + 纯 NumPy FFT NCC 本地锚点（`LearnedAnchorCache`），后续命中降至 **`$0`、`<5 ms`**，并支持连续漂移自动失效与一键导出 MaaFramework / Patchwork 宏节点。
+- **现代 Win32 `SendInput` 硬件抽象层（`adapters/input_win32.py`）**：支持负坐标多屏 `MOUSEEVENTF_VIRTUALDESK` 归一化、硬件扫描码、免疫输入法的 UTF-16 `KEYEVENTF_UNICODE` 文本输入、`finally` 保障释放的组合键、三次贝塞尔曲线拖拽、UIPI 权限兼容检测及 Tier S3 后台 `PostMessageW`/`SendMessageW` 点击。
+- **双向 `MaaFramework` 桥接（`adapters/maa_bridge.py`）**：零硬依赖双向互通——`Patchwork → MaaFramework`（`MaaFrameworkAdapter` 统一驱动 Win32/ADB/Browser/Linux/Gamepad/PlayCover）与 `MaaFramework → Patchwork`（`PatchworkGroundingRecognition`、`PatchworkDecisionRecognition`、`PatchworkLiveEscapeAction`），并内置双向 `PipelineSchemaConverter`（Patchwork 宏 ⇄ MaaFramework Pipeline v2）。
+- **零依赖 `MacroGraph` 引擎（`macros/`）与 Tier S1 `PlaywrightAdapter`（`adapters/playwright_adapter.py`）**：声明式 DAG 执行器（`MacroGraph` / `MacroRunner` / `MacroSkillAdapter`），原生支持 `interrupt` 弹窗抢占、`WaitFreezeSpec` 画面稳定屏障以及模板/特征/颜色/OCR/UIA/VLM 识别器，并可通过可选 Playwright/CDP 进行浏览器语义 DOM 与 SoM 操控。
+
+---
+
+## 实测配额与延迟基准
+
+> 以下延迟为本机在 **720p@5fps** 滚动视频切片与硬件 H.264 编码下的实测参考值，实际数值会随网络环境与区域波动。
+
+| 层级 | 模型 / 组件 | 路由策略 | 免费配额 / 参考单价 | 本机实测延迟 |
+|---|---|---|---|---|
+| **Layer 0** | `ffmpeg`（`h264_amf` / `h264_nvenc` / `libx264`） | Local | 无限 / `$0` | 本地实时编码（`720p@5fps`） |
+| **Layer 1A** | `gemini-decision-2`（单帧图像） | Free → Paid | Free 10K RPD / Paid 140K RPD（`$0.10/1M in`，`$0 out`） | **`~812 ms`**（热连接强类型路由） |
+| **Layer 1B** | `gemini-decision-2`（分段视频） | Free → Paid | 同上（单次 Prefill 15–100+ 断言） | **`~2,510 ms`**（批量视频质检） |
+| **Layer 2** | `gemini-4-live`（Proactive Video） | Free → Paid | **Free 每日无限额（UNLIMITED）** | **`~2,352 ms`**（首次握手，后续长连接复用） |
+| **Layer 3** | `gemini-embedding-2`（原生视频） | Free → Paid | Free 1K RPD（`<=120s` 原生视频 → 768 维 MRL） | **`~1,356 ms`**（视频向量化） |
+| **Layer 4** | `gemini-robotics-er-2-preview` | Free → Paid | Free **20 RPD** → Paid 回退（或本地 VLM） | **`1,881–2,984 ms`**（空间点选定位） |
+
+---
+
+## 快速上手
+
+### 1. 安装
+
+推荐使用 [`uv`](https://docs.astral.sh/uv/) 或标准 `pip`：
+
+```bash
+git clone https://github.com/CPU00/Patchwork-Use.git
+cd Patchwork-Use
+
+# 使用 uv（核心 + 开发依赖）
+uv venv && uv pip install -e ".[dev]"
+
+# 或使用 pip（按需加装可选扩展：maa, cv, browser, ocr, capture, desktop-win）
+python -m venv .venv
+pip install -e ".[dev]"
+# 示例：安装全部可选执行器扩展
+# pip install -e ".[maa,cv,browser,ocr]"
+```
+
+### 2. 配置环境变量
+
+复制 `.env.example` 为 `.env.local`（已加入 `.gitignore`），填入你的 Google AI Studio 免费 API Key：
+
+```bash
+cp .env.example .env.local
+```
+
+```dotenv
+# 跑通全部 4 层云端模型的最低必需配置（Free-first）
+GEMINI_API_KEY_FREE=your-free-ai-studio-key
+
+# 可选：当 Free 层触发 429 / 配额耗尽时自动回退
+# GEMINI_API_KEY_PAID=your-paid-ai-studio-key
+
+# 可选：Layer 4 的 OpenAI 兼容本地 VLM 回退地址
+# PATCHWORK_LOCAL_VLM_BASE_URL=http://127.0.0.1:8080/v1
+```
+
+### 3. 零 Key 离线验证
+
+无需任何 API Key、无需触发真实键鼠输入，即可验证安装、仲裁器状态机、安全熔断与自定义适配器：
+
+```bash
+# 内置离线 CLI 检查
+patchwork-use dry-run
+patchwork-use selftest
+
+# 运行离线示例
+python examples/minimal_dry_run.py
+python examples/custom_adapter_demo.py
+python examples/actuation_fabric_demo.py
+```
+
+### 4. 检测云端 API 连通性（Free 层）
+
+```bash
+patchwork-use check-api --tier free
+```
+
+---
+
+## 安全优先设计
+
+Patchwork-Use 将安全与可审计性内置为默认行为：
+
+- **默认 `dry_run_input=True`**：除非显式开启实盘输入，所有键鼠动作默认仅模拟并记录日志，绝不误触宿主机窗口。
+- **`InputMutex` 单令牌互斥**：任意时刻最多只有 1 个子系统（确定性 `SkillAdapter` 或实时观察器）持有输入令牌，彻底消除抢鼠标冲突。
+- **`KillSwitchMonitor` 物理急停**：600 ms 内连按 **`Esc×2`** 或物理移动鼠标超过安全阈值，仲裁器立即切入 `MODE_HUMAN` 并冻结一切合成输入，直至人工显式恢复。
+- **`CostGuard` 硬美元熔断**：实时统计各账单层 Token 消耗，达到 **`$2.00/会话`** 或 **`$10.00/日`**（可配置）立即停流止损。
+- **只读遥测（`?mode=ro`）**：`ReadOnlySqliteObserver` 等数据库观察器严格以 SQLite 只读 URI 模式打开目标库，绝不篡改业务数据。
+
+---
+
+## 文档导航
+
+- [**架构与协议规格（ARCHITECTURE.md）**](docs/ARCHITECTURE.md) — 五层管线、四态仲裁器 FSM、`gemini-4-live` 协议避坑、MAD 帧差分去重、Layer-5 执行织网与 `patchwork.incident_bundle/v2` 结构。
+- [**适配器与遥测插件指南（ADAPTERS.md）**](docs/ADAPTERS.md) — 如何使用与扩展 `Win32SendInputDriver`、`MaaFrameworkAdapter`、`PlaywrightAdapter`、`MacroSkillAdapter`、`HttpRpcAdapter` 与 `TelemetryProvider`。
+- [**RFC-001：执行织网与技能蒸馏**](docs/RFC-001-ACTUATION-FABRIC.md) — Layer-5 执行织网架构规格（已于 `v0.1.0` 完整实现）。
+- [**可复用代理技能（SKILL.md）**](docs/SKILL.md) — 供 AI Coding Agent 直接挂载的 Computer-Use 质检与根因排障标准作业程序（SOP）。
+- [**开源协议（LICENSE）**](LICENSE) — MIT License。
+
+---
+
+## 致谢开源生态
+
+Patchwork-Use 的诞生得益于众多优秀开源项目与多模态 AI 生态的启发与支撑：
+
+- **[Google GenAI Python SDK](https://github.com/googleapis/python-genai)** 与 **Google AI Studio** — 驱动四层异构云端大脑（`gemini-decision-2`、`gemini-4-live`、`gemini-embedding-2`、`gemini-robotics-er-2-preview`）。
+- **[MaaFramework](https://github.com/MaaXYZ/MaaFramework)**（`MaaXYZ/MaaFramework`）— 跨平台 CV 识别、控制器抽象与 Pipeline v2 架构，深刻启发了我们的双向桥接（`adapters/maa_bridge.py`）与声明式宏图谱。
+- **[ok-script](https://github.com/ok-oldking/ok-script)**（`ok-oldking/ok-script`）— 面向确定性领域技能的 MCP 与后台抓帧/执行范式。
+- **[llama.cpp](https://github.com/ggml-org/llama.cpp)** 及本地 GUI 定位 VLM 生态（`Deixis` / `UI-TARS` / `Qwen2.5-VL`）— 提供可选的零云端 Layer-4 本地定位回退。
+- 核心编解码、图像、校验、OCR、浏览器与虚拟显示基石：**[FFmpeg](https://github.com/FFmpeg/FFmpeg)**、**[Pillow](https://github.com/python-pillow/Pillow)**、**[NumPy](https://github.com/numpy/numpy)**、**[Pydantic](https://github.com/pydantic/pydantic)**、**[Playwright Python](https://github.com/microsoft/playwright-python)**、**[OpenCV](https://github.com/opencv/opencv)**、**[RapidOCR](https://github.com/RapidAI/RapidOCR)** 与 **[Parsec VDD](https://github.com/nomi-san/parsec-vdd)**。
+- 社区多模态 Computer-Use 灵感来源：**[OpenSky](https://github.com/saadkamal/opensky)** 与 **[FreeFall](https://github.com/walidboulanouar/freefall)**。
