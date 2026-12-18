@@ -146,3 +146,4 @@ temp/
 
 # --- Local audit reports (keep local, never commit) ------------------------
 docs/audit/
+/docs/Idea/

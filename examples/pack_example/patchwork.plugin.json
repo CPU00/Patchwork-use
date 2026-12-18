@@ -1,0 +1,43 @@
+{
+  "name": "pack-example",
+  "version": "0.1.0",
+  "capabilities": [
+    "studio.add_layer",
+    "studio.select_subject",
+    "studio.add_drop_shadow",
+    "studio.export",
+    "studio.publish"
+  ],
+  "observations": [
+    "studio.document"
+  ],
+  "verifiers": [
+    "studio.layer_count_at_least",
+    "studio.export_png_valid",
+    "studio.no_visual_conflict"
+  ],
+  "recipes": [
+    "studio.hero_export_bundle"
+  ],
+  "commit_points": [
+    "studio.publish"
+  ],
+  "resources": [
+    "studio.document",
+    "filesystem.workspace"
+  ],
+  "permissions": [
+    "studio.write",
+    "studio.export",
+    "studio.publish"
+  ],
+  "supports": [
+    "code_mode",
+    "mcp_v2",
+    "snapshot_rollback",
+    "channel_fallback",
+    "evidence_fusion"
+  ],
+  "entry_point": "examples.pack_example.pack:create_example_pack",
+  "description": "Zero-external-dependency reference Domain Pack modeling a creative canvas application with native/fallback channels, visual-vs-native observers, PNG export artifacts, commit-point gating, and snapshot rollback."
+}

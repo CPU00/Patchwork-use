@@ -391,6 +391,20 @@ def cmd_selftest(_args: argparse.Namespace) -> int:
 
 def cmd_mcp(args: argparse.Namespace) -> int:
     dry_run = not bool(args.allow_live_input)
+    if bool(getattr(args, "v2", False)):
+        from .agents.mcp_v2 import PatchworkMcpV2Server
+
+        profile_raw = str(getattr(args, "profile", "fast") or "fast").strip().lower()
+        profile: Any = profile_raw if profile_raw in ("fast", "default", "strict") else "fast"
+        raw_packs = list(getattr(args, "pack", []) or [])
+        with PatchworkMcpV2Server(
+            packs=raw_packs,
+            profile=profile,
+            dry_run=dry_run,
+        ) as server_v2:
+            server_v2.serve_stdio()
+        return 0
+
     db_path = Path(args.db) if args.db else _default_runtime_dir() / "tasks.db"
     inc_root = Path(args.incident_dir) if args.incident_dir else _default_runtime_dir() / "incidents"
     write_roots = _resolve_write_roots(args)
@@ -777,6 +791,19 @@ def main(argv: list[str] | None = None) -> int:
 
     # --- v0.2.0 MCP Server subcommand ---
     p_mcp = sub.add_parser("mcp", help="Start the JSON-RPC 2.0 stdio MCP server")
+    p_mcp.add_argument("--v2", action="store_true", help="Start MCP v2 8-tool server with Code Mode")
+    p_mcp.add_argument(
+        "--profile",
+        choices=["fast", "default", "strict"],
+        default="fast",
+        help="Execution middleware profile for MCP v2 (default: fast)",
+    )
+    p_mcp.add_argument(
+        "--pack",
+        action="append",
+        default=[],
+        help="DomainPack path or module:factory to load in MCP v2 (repeatable)",
+    )
     p_mcp.add_argument("--allow-live-input", action="store_true", help="Allow live input actions (default dry-run)")
     p_mcp.add_argument("--db", default="", help="Path to SQLite WAL TaskEngine DB")
     p_mcp.add_argument("--incident-dir", default="", help="Root directory for incident_bundle.v2.json files")

@@ -12,6 +12,7 @@ from typing import Any
 from PIL import Image
 
 from ..core.coords import localized_roi_mad
+from ..kernel.paths import is_unc_or_device_path
 from .schema import ConditionSpec, render_params
 
 
@@ -131,7 +132,7 @@ class OutcomeVerifier:
                 evidence={"path": str(p), "error": str(exc)},
             )
         pre_states = ctx.get("_preexisting_file_states") if ctx else None
-        if isinstance(pre_states, dict):
+        if isinstance(pre_states, dict) and not is_unc_or_device_path(p):
             p_key = str(p.resolve(strict=False))
             if p_key in pre_states:
                 prev = pre_states[p_key]

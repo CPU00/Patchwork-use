@@ -1,44 +1,161 @@
-"""Durable SQLite WAL runtime, append-only event log, and unified budget controller."""
+"""Durable SQLite WAL runtime, middleware pipeline, channel router, evidence engine, Code Mode, and Session SDK."""
 
 from __future__ import annotations
 
-from .budget import (
-    DEFAULT_MODEL_QUOTA_POLICIES,
-    BudgetAuthorization,
-    BudgetController,
-    ModelQuotaPolicy,
-    TierName,
-)
-from .cross_process_lease import CrossProcessLease, CrossProcessLeaseStore
-from .default_handlers import bind_default_task_handlers
-from .event_store import EventRecord, EventStore
-from .facade import PatchworkRuntime
-from .task_engine import (
-    ReconcileOutcome,
-    SideEffectKind,
-    StepCheckpoint,
-    StepHandler,
-    StepReconciler,
-    StepSpec,
-    StepVerifier,
-    TaskEngine,
-    TaskSnapshot,
-    TaskSpec,
-    TaskStatus,
-)
+from typing import TYPE_CHECKING
+
+from .._lazy import attach_lazy
+
+if TYPE_CHECKING:
+    from .budget import (
+        DEFAULT_MODEL_QUOTA_POLICIES,
+        BudgetAuthorization,
+        BudgetController,
+        ModelQuotaPolicy,
+        TierName,
+    )
+    from .channel_router import (
+        ChannelProvider,
+        ChannelRouter,
+        ChannelRouteResult,
+    )
+    from .code_mode import (
+        AttrDict,
+        CodeModeBudgetExceededError,
+        CodeModeError,
+        CodeModeRunner,
+        CodeModeSecurityError,
+        PwRuntimeAPI,
+        validate_code_mode_ast,
+    )
+    from .cross_process_lease import CrossProcessLease, CrossProcessLeaseStore
+    from .default_handlers import bind_default_task_handlers
+    from .event_store import EventRecord, EventStore
+    from .evidence import EvidenceFusion, ExpectationEvaluator
+    from .facade import PatchworkRuntime
+    from .middleware import (
+        BudgetMiddleware,
+        CancelMiddleware,
+        CommitPointMiddleware,
+        CrossProcessLeaseMiddleware,
+        DryRunMiddleware,
+        GatewayMiddleware,
+        KillSwitchMiddleware,
+        LeaseAndFreshnessMiddleware,
+        MiddlewareContext,
+        MiddlewarePipeline,
+        PolicyMiddleware,
+        SnapshotMiddleware,
+        WriteRootMiddleware,
+        build_middleware_pipeline,
+    )
+    from .session import PatchworkHost, Session
+    from .task_engine import (
+        ReconcileOutcome,
+        SideEffectKind,
+        StepCheckpoint,
+        StepHandler,
+        StepReconciler,
+        StepSpec,
+        StepVerifier,
+        TaskEngine,
+        TaskSnapshot,
+        TaskSpec,
+        TaskStatus,
+    )
+
+_EXPORTS: dict[str, tuple[str, str]] = {
+    "DEFAULT_MODEL_QUOTA_POLICIES": (".budget", "DEFAULT_MODEL_QUOTA_POLICIES"),
+    "BudgetAuthorization": (".budget", "BudgetAuthorization"),
+    "BudgetController": (".budget", "BudgetController"),
+    "ModelQuotaPolicy": (".budget", "ModelQuotaPolicy"),
+    "TierName": (".budget", "TierName"),
+    "ChannelProvider": (".channel_router", "ChannelProvider"),
+    "ChannelRouter": (".channel_router", "ChannelRouter"),
+    "ChannelRouteResult": (".channel_router", "ChannelRouteResult"),
+    "AttrDict": (".code_mode", "AttrDict"),
+    "CodeModeBudgetExceededError": (".code_mode", "CodeModeBudgetExceededError"),
+    "CodeModeError": (".code_mode", "CodeModeError"),
+    "CodeModeRunner": (".code_mode", "CodeModeRunner"),
+    "CodeModeSecurityError": (".code_mode", "CodeModeSecurityError"),
+    "PwRuntimeAPI": (".code_mode", "PwRuntimeAPI"),
+    "validate_code_mode_ast": (".code_mode", "validate_code_mode_ast"),
+    "CrossProcessLease": (".cross_process_lease", "CrossProcessLease"),
+    "CrossProcessLeaseStore": (".cross_process_lease", "CrossProcessLeaseStore"),
+    "bind_default_task_handlers": (".default_handlers", "bind_default_task_handlers"),
+    "EventRecord": (".event_store", "EventRecord"),
+    "EventStore": (".event_store", "EventStore"),
+    "EvidenceFusion": (".evidence", "EvidenceFusion"),
+    "ExpectationEvaluator": (".evidence", "ExpectationEvaluator"),
+    "PatchworkRuntime": (".facade", "PatchworkRuntime"),
+    "BudgetMiddleware": (".middleware", "BudgetMiddleware"),
+    "CancelMiddleware": (".middleware", "CancelMiddleware"),
+    "CommitPointMiddleware": (".middleware", "CommitPointMiddleware"),
+    "CrossProcessLeaseMiddleware": (".middleware", "CrossProcessLeaseMiddleware"),
+    "DryRunMiddleware": (".middleware", "DryRunMiddleware"),
+    "GatewayMiddleware": (".middleware", "GatewayMiddleware"),
+    "KillSwitchMiddleware": (".middleware", "KillSwitchMiddleware"),
+    "LeaseAndFreshnessMiddleware": (".middleware", "LeaseAndFreshnessMiddleware"),
+    "MiddlewareContext": (".middleware", "MiddlewareContext"),
+    "MiddlewarePipeline": (".middleware", "MiddlewarePipeline"),
+    "PolicyMiddleware": (".middleware", "PolicyMiddleware"),
+    "SnapshotMiddleware": (".middleware", "SnapshotMiddleware"),
+    "WriteRootMiddleware": (".middleware", "WriteRootMiddleware"),
+    "build_middleware_pipeline": (".middleware", "build_middleware_pipeline"),
+    "PatchworkHost": (".session", "PatchworkHost"),
+    "Session": (".session", "Session"),
+    "ReconcileOutcome": (".task_engine", "ReconcileOutcome"),
+    "SideEffectKind": (".task_engine", "SideEffectKind"),
+    "StepCheckpoint": (".task_engine", "StepCheckpoint"),
+    "StepHandler": (".task_engine", "StepHandler"),
+    "StepReconciler": (".task_engine", "StepReconciler"),
+    "StepSpec": (".task_engine", "StepSpec"),
+    "StepVerifier": (".task_engine", "StepVerifier"),
+    "TaskEngine": (".task_engine", "TaskEngine"),
+    "TaskSnapshot": (".task_engine", "TaskSnapshot"),
+    "TaskSpec": (".task_engine", "TaskSpec"),
+    "TaskStatus": (".task_engine", "TaskStatus"),
+}
+
+__getattr__, __dir__ = attach_lazy(__name__, globals(), _EXPORTS)
 
 __all__ = [
+    "AttrDict",
     "BudgetAuthorization",
     "BudgetController",
+    "BudgetMiddleware",
+    "CancelMiddleware",
+    "ChannelProvider",
+    "ChannelRouteResult",
+    "ChannelRouter",
+    "CodeModeBudgetExceededError",
+    "CodeModeError",
+    "CodeModeRunner",
+    "CodeModeSecurityError",
+    "CommitPointMiddleware",
     "CrossProcessLease",
+    "CrossProcessLeaseMiddleware",
     "CrossProcessLeaseStore",
     "DEFAULT_MODEL_QUOTA_POLICIES",
+    "DryRunMiddleware",
     "EventRecord",
     "EventStore",
+    "EvidenceFusion",
+    "ExpectationEvaluator",
+    "GatewayMiddleware",
+    "KillSwitchMiddleware",
+    "LeaseAndFreshnessMiddleware",
+    "MiddlewareContext",
+    "MiddlewarePipeline",
     "ModelQuotaPolicy",
+    "PatchworkHost",
     "PatchworkRuntime",
+    "PolicyMiddleware",
+    "PwRuntimeAPI",
     "ReconcileOutcome",
+    "Session",
     "SideEffectKind",
+    "SnapshotMiddleware",
     "StepCheckpoint",
     "StepHandler",
     "StepReconciler",
@@ -49,5 +166,8 @@ __all__ = [
     "TaskSpec",
     "TaskStatus",
     "TierName",
+    "WriteRootMiddleware",
     "bind_default_task_handlers",
+    "build_middleware_pipeline",
+    "validate_code_mode_ast",
 ]

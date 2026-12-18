@@ -20,6 +20,7 @@ from ..capabilities.cli_pack import CliCapabilityAdapter
 from ..core.gateway import ActionGateway
 from ..core.intent_factory import build_authorized_intent
 from ..core.protocol import ActionSpec
+from ..kernel.paths import is_unc_or_device_path
 from ..skills.schema import ConditionSpec
 from ..skills.verifier import OutcomeVerifier
 from .task_engine import ReconcileOutcome, StepSpec, TaskEngine
@@ -399,7 +400,12 @@ def bind_default_task_handlers(
             out["action_id"] = decision.action_id
             return out
 
-        if dry_run_artifacts_root is not None and ".." not in target_path.parts:
+        if (
+            dry_run_artifacts_root is not None
+            and ".." not in target_path.parts
+            and not is_unc_or_device_path(target_path)
+            and not is_unc_or_device_path(dry_run_artifacts_root)
+        ):
             try:
                 resolved_root = Path(dry_run_artifacts_root).resolve()
                 resolved_target = target_path.resolve()

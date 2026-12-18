@@ -11,9 +11,10 @@ actions so that:
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 import os
+from pathlib import Path
 import threading
 import time
 from typing import TYPE_CHECKING, Any, Literal
@@ -23,7 +24,9 @@ from .cost_guard import BudgetExceededError, CostGuard
 from .policy import ActionSideEffect, SecurityPolicyEngine, TrustLevel
 
 if TYPE_CHECKING:
+    from ..kernel.types import CommitPointSpec, ExecutionProfile
     from ..runtime.cross_process_lease import CrossProcessLease, CrossProcessLeaseStore
+    from ..runtime.middleware import MiddlewarePipeline
 
 _OS_INPUT_CAPABILITY_PREFIXES: tuple[str, ...] = ("computer.", "desktop.", "input.")
 _READ_ONLY_OBSERVATION_CAPABILITIES: frozenset[str] = frozenset(
@@ -331,6 +334,16 @@ class WorldStateStore:
             dry_run=dry_run,
         )
 
+    @property
+    def revision(self) -> int:
+        with self._lock:
+            return self._state.revision
+
+    @property
+    def active_hwnd(self) -> int:
+        with self._lock:
+            return self._state.active_hwnd
+
     def _copy_state(self) -> WorldState:
         return WorldState(
             revision=self._state.revision,
@@ -455,6 +468,13 @@ class ActionGateway:
         policy_engine: SecurityPolicyEngine | None = None,
         cross_process_lease: CrossProcessLeaseStore | None = None,
         lease_resource_key: str = "desktop_input",
+        *,
+        profile: ExecutionProfile | None = None,
+        middlewares: Sequence[Any] | None = None,
+        commit_points: dict[str, CommitPointSpec] | Sequence[str] | None = None,
+        snapshot_provider: Any | None = None,
+        write_roots: Sequence[Path | str] | None = None,
+        stop_sentinel_path: Path | str | None = None,
     ) -> None:
         self.lease_manager: LeaseManager = lease_manager if lease_manager is not None else LeaseManager()
         self.world_state: WorldStateStore = (
@@ -467,9 +487,49 @@ class ActionGateway:
         self.cross_process_lease: CrossProcessLeaseStore | None = cross_process_lease
         self.lease_resource_key: str = str(lease_resource_key)
         self.dry_run: bool = bool(dry_run)
+        self.profile: ExecutionProfile | None = profile
         self._cancel_lock = threading.RLock()
         self._cancel_tokens: dict[str, threading.Event] = {}
         self._thread_xleases = threading.local()
+        self._pipeline: MiddlewarePipeline | None = None
+        self._mw_ctx_cls: Any = None
+        if middlewares is not None:
+            from ..runtime.middleware import MiddlewareContext, MiddlewarePipeline
+
+            self._mw_ctx_cls = MiddlewareContext
+            self._pipeline = MiddlewarePipeline(list(middlewares), profile=profile or "fast")
+        elif profile is not None:
+            from ..runtime.middleware import MiddlewareContext, build_middleware_pipeline
+
+            self._mw_ctx_cls = MiddlewareContext
+            eff_roots = write_roots if write_roots is not None else self.policy_engine.config.allowed_write_roots
+            self._pipeline = build_middleware_pipeline(
+                profile,
+                commit_points=commit_points,
+                snapshot_provider=snapshot_provider,
+                write_roots=eff_roots,
+                stop_sentinel_path=stop_sentinel_path,
+            )
+
+    def register_commit_point(self, capability: str, spec: CommitPointSpec | None = None) -> None:
+        """Register a domain commit point on the active middleware pipeline (if configured)."""
+        if self._pipeline is None:
+            return
+        from ..runtime.middleware import CommitPointMiddleware
+
+        mw = self._pipeline.get_middleware(CommitPointMiddleware)
+        if mw is not None:
+            mw.register(capability, spec)
+
+    def set_snapshot_provider(self, provider: Any | None) -> None:
+        """Attach or replace the snapshot/rollback provider on the active middleware pipeline."""
+        if self._pipeline is None:
+            return
+        from ..runtime.middleware import SnapshotMiddleware
+
+        mw = self._pipeline.get_middleware(SnapshotMiddleware)
+        if mw is not None:
+            mw.snapshot_provider = provider
 
     def register_cancel_token(self, call_id: str) -> threading.Event:
         """Create (or return existing) cancellation event registered under ``call_id``."""
@@ -515,8 +575,23 @@ class ActionGateway:
         self,
         intent: ActionIntent,
         executor: Callable[[], dict[str, Any]],
+        *,
+        confirm_commit: bool = False,
     ) -> GatewayDecision:
         """Validate ``intent`` through all safety gates and execute ``executor`` if permitted."""
+        if self._pipeline is not None:
+            eff_dry_run = bool(self.dry_run or intent.dry_run)
+            ctx = self._mw_ctx_cls(
+                intent=intent,
+                gateway=self,
+                eff_dry_run=eff_dry_run,
+                world_revision=self.world_state.revision,
+                lease_epoch=self.lease_manager.epoch,
+                profile=self._pipeline.profile,
+                metadata={"confirm_commit": bool(confirm_commit)},
+            )
+            return self._pipeline.execute(ctx, executor)
+
         snap = self.world_state.snapshot()
         epoch = self.lease_manager.epoch
         eff_dry_run = bool(self.dry_run or intent.dry_run)

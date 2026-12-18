@@ -29,6 +29,7 @@ from ..capabilities.registry import (
 from ..core.gateway import ActionGateway, ActionIntent, GatewayDecision, PRIORITY_HUMAN
 from ..core.policy import ActionSideEffect, SecurityPolicyEngine, TrustLevel
 from ..core.protocol import ActionSpec
+from ..kernel.paths import is_unc_or_device_path
 from ..skills.compiler import SkillRegistry
 from ..skills.schema import SkillStep, VerifiedSkill, render_params
 from ..skills.verifier import OutcomeVerificationReport, OutcomeVerifier
@@ -171,7 +172,7 @@ def _snapshot_postcondition_file_states(
         if not isinstance(rendered, dict):
             continue
         raw_p = str(rendered.get("path", "")).strip()
-        if not raw_p:
+        if not raw_p or is_unc_or_device_path(raw_p):
             continue
         p_obj = Path(raw_p)
         p_key = str(p_obj.resolve(strict=False))

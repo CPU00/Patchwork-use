@@ -32,6 +32,9 @@ class PluginManifest:
     entry_point: str = ""
     description: str = ""
     source_path: str = ""
+    commit_points: list[str] = field(default_factory=list)
+    verifiers: list[str] = field(default_factory=list)
+    recipes: list[str] = field(default_factory=list)
 
     def validate(self) -> list[str]:
         """Validate manifest structure and return a list of validation error messages."""
@@ -48,7 +51,16 @@ class PluginManifest:
         if not clean_ver:
             errors.append("version must be a non-empty string")
 
-        for field_name in ("capabilities", "observations", "resources", "permissions", "supports"):
+        for field_name in (
+            "capabilities",
+            "observations",
+            "resources",
+            "permissions",
+            "supports",
+            "commit_points",
+            "verifiers",
+            "recipes",
+        ):
             val = getattr(self, field_name)
             if not isinstance(val, list):
                 errors.append(f"{field_name} must be a list of strings")
@@ -73,6 +85,9 @@ class PluginManifest:
             "entry_point": self.entry_point,
             "description": self.description,
             "source_path": self.source_path,
+            "commit_points": list(self.commit_points),
+            "verifiers": list(self.verifiers),
+            "recipes": list(self.recipes),
         }
 
     @classmethod
@@ -88,6 +103,9 @@ class PluginManifest:
             entry_point=str(data.get("entry_point", "")).strip(),
             description=str(data.get("description", "")).strip(),
             source_path=source_path or str(data.get("source_path", "")).strip(),
+            commit_points=_str_list(data.get("commit_points")),
+            verifiers=_str_list(data.get("verifiers")),
+            recipes=_str_list(data.get("recipes")),
         )
 
 

@@ -1,0 +1,66 @@
+{
+  "schema_version": "1.0",
+  "pack": "pack-example",
+  "cases": [
+    {
+      "id": "true_pass_hero_export",
+      "description": "Hero subject selection, drop shadow, multi-size PNG export, and independent verification all succeed cleanly.",
+      "setup": {
+        "simulated_mask_coverage": null,
+        "simulated_ocr_layer_count_offset": 0,
+        "fail_p0_select_subject": false
+      },
+      "kind": "recipe",
+      "recipe": "studio.hero_export_bundle",
+      "params": {
+        "subject_layer": "layer_hero",
+        "sizes": [1080, 720, 360]
+      },
+      "expected": {
+        "ok": true,
+        "status": "ok",
+        "export_count": 3,
+        "conflict": false
+      }
+    },
+    {
+      "id": "false_pass_low_mask_coverage",
+      "description": "Capability succeeds technically, but low mask coverage violates post-action expectation and triggers automatic rollback.",
+      "setup": {
+        "simulated_mask_coverage": 0.15,
+        "simulated_ocr_layer_count_offset": 0,
+        "fail_p0_select_subject": false
+      },
+      "kind": "act",
+      "capability": "studio.select_subject",
+      "args": {
+        "layer_id": "layer_hero"
+      },
+      "expect": {
+        "mask.coverage": [">=", 0.5]
+      },
+      "expected": {
+        "ok": false,
+        "status": "failed",
+        "rollback_applied": true
+      }
+    },
+    {
+      "id": "visual_ocr_conflict_detected",
+      "description": "Native API layer_count disagrees with local OCR/CV estimate, deterministically surfacing an EvidenceFusion conflict.",
+      "setup": {
+        "simulated_mask_coverage": null,
+        "simulated_ocr_layer_count_offset": 2,
+        "fail_p0_select_subject": false
+      },
+      "kind": "verify",
+      "assertions": [
+        "studio.no_visual_conflict"
+      ],
+      "expected": {
+        "ok": false,
+        "conflict": true
+      }
+    }
+  ]
+}

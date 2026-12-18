@@ -26,6 +26,8 @@ import time
 from typing import Any, Literal, cast
 import unicodedata
 
+from ..kernel.paths import is_unc_or_device_path
+
 TrustLevel = Literal[
     "system",
     "user",
@@ -341,12 +343,13 @@ def _normalize_path_candidates(raw_path: str) -> list[tuple[str, list[str]]]:
         return []
     expanded = os.path.expandvars(os.path.expanduser(raw_clean))
     candidates_str = [expanded]
-    try:
-        resolved = str(Path(expanded).resolve(strict=False))
-        if resolved not in candidates_str:
-            candidates_str.append(resolved)
-    except OSError:
-        pass
+    if not is_unc_or_device_path(expanded):
+        try:
+            resolved = str(Path(expanded).resolve(strict=False))
+            if resolved not in candidates_str:
+                candidates_str.append(resolved)
+        except OSError:
+            pass
     out: list[tuple[str, list[str]]] = []
     for cand in candidates_str:
         norm = cand.replace("\\", "/").lower()
@@ -408,6 +411,8 @@ def _is_outside_workspace(raw_path: str | Path, allowed_roots: Sequence[Path]) -
     if not raw_str:
         return False, ""
     expanded = os.path.expandvars(os.path.expanduser(raw_str))
+    if is_unc_or_device_path(raw_str) or is_unc_or_device_path(expanded):
+        return True, f"UNC or device path blocked: {raw_str}"
     p = Path(expanded)
     if ".." in p.parts:
         return True, f"path traversal '..' detected in {raw_str}"
@@ -418,6 +423,8 @@ def _is_outside_workspace(raw_path: str | Path, allowed_roots: Sequence[Path]) -
     for root in allowed_roots:
         try:
             root_expanded = os.path.expandvars(os.path.expanduser(str(root)))
+            if is_unc_or_device_path(root_expanded):
+                continue
             root_resolved = Path(root_expanded).resolve(strict=False)
         except OSError:
             continue
@@ -712,6 +719,18 @@ class SecurityPolicyEngine:
         if not path_str:
             return found
 
+        if is_unc_or_device_path(path_str):
+            found.append(
+                PolicyViolation(
+                    rule_id=ERR_POLICY_OUTSIDE_WORKSPACE if is_write else ERR_POLICY_SENSITIVE_PATH,
+                    severity="critical",
+                    reason=f"UNC or device path blocked without filesystem resolution: {path_str[:160]}",
+                    field=field_name,
+                    evidence=path_str[:160],
+                )
+            )
+            return found
+
         matched_sensitive = _match_sensitive_path(path_str, self.config.denied_path_patterns)
         if matched_sensitive is not None:
             found.append(
@@ -877,8 +896,10 @@ class SecurityPolicyEngine:
                 self._check_path_violations(path_val, field_name=field_path, is_write=is_write)
             )
         if target:
+            cap_lower = capability.strip().lower()
+            is_gui_label_cap = cap_lower.startswith(("computer.", "desktop.", "input."))
             target_is_write = is_write_action and (
-                _is_write_capability(capability) or _looks_like_path(target)
+                _is_write_capability(capability) or (not is_gui_label_cap and _looks_like_path(target))
             )
             violations.extend(
                 self._check_path_violations(target, field_name="target", is_write=target_is_write)

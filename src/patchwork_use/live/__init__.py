@@ -2,58 +2,117 @@
 
 from __future__ import annotations
 
-from .decision_engine import (
-    DEFAULT_ACTIVITY_STATES,
-    DEFAULT_SCREEN_STATES,
-    NEGATIVE_AUDIT_QUESTIONS,
-    GeminiDecision2Engine,
-    VideoAuditReport,
-    default_usage_path,
-    normalize_proxy_env,
-    record_v2_api_usage,
-)
-from .embedding_memory import (
-    GeminiEmbedding2Memory,
-    SimilarMatch,
-    TransitionMatch,
-    centered_cosine_similarity,
-    compute_state_delta,
-    cosine_similarity,
-    normalize_vector,
-    subtract_vectors,
-)
-from .frame_pipeline import (
-    AdapterFrameSource,
-    CapturedFrame,
-    FrameSource,
-    MssFrameSource,
-    ReplayFrameSource,
-    SyntheticFrameSource,
-    crop_roi_hd,
-    draw_som_overlay,
-    mad_frame_diff,
-    overlay_norm_grid,
-    prepare_jpeg_frame,
-    should_send_frame,
-)
-from .gemini_driver import GeminiLiveDriver, LiveSessionStats, ToolDispatcher
-from .orchestrator_v2 import (
-    DEFAULT_V2_SYSTEM_INSTRUCTION,
-    DEFAULT_V2_WORKDIR,
-    AutoloopV2Session,
-    PatchworkV2Session,
-    StageV2Report,
-    capture_hwnd_image,
-    serialize_proactive_event,
-)
-from .proactive_live import (
-    GeminiLiveProactiveSession,
-    ProactiveEvent,
-    ProactiveEventKind,
-    build_v2_tool_declarations,
-)
-from .prompts import PromptMode, SYSTEM_PROMPT, build_system_prompt, build_tool_declarations
-from .video_recorder import SegmentedVideoRecorder, TimeSlicePacket, find_ffmpeg_binary
+from typing import TYPE_CHECKING
+
+from .._lazy import attach_lazy
+
+if TYPE_CHECKING:
+    from .decision_engine import (
+        DEFAULT_ACTIVITY_STATES,
+        DEFAULT_SCREEN_STATES,
+        NEGATIVE_AUDIT_QUESTIONS,
+        GeminiDecision2Engine,
+        VideoAuditReport,
+        default_usage_path,
+        normalize_proxy_env,
+        record_v2_api_usage,
+    )
+    from .embedding_memory import (
+        GeminiEmbedding2Memory,
+        SimilarMatch,
+        TransitionMatch,
+        centered_cosine_similarity,
+        compute_state_delta,
+        cosine_similarity,
+        normalize_vector,
+        subtract_vectors,
+    )
+    from .frame_pipeline import (
+        AdapterFrameSource,
+        CapturedFrame,
+        FrameSource,
+        MssFrameSource,
+        ReplayFrameSource,
+        SyntheticFrameSource,
+        crop_roi_hd,
+        draw_som_overlay,
+        mad_frame_diff,
+        overlay_norm_grid,
+        prepare_jpeg_frame,
+        should_send_frame,
+    )
+    from .gemini_driver import GeminiLiveDriver, LiveSessionStats, ToolDispatcher
+    from .orchestrator_v2 import (
+        DEFAULT_V2_SYSTEM_INSTRUCTION,
+        DEFAULT_V2_WORKDIR,
+        AutoloopV2Session,
+        PatchworkV2Session,
+        StageV2Report,
+        capture_hwnd_image,
+        serialize_proactive_event,
+    )
+    from .proactive_live import (
+        GeminiLiveProactiveSession,
+        ProactiveEvent,
+        ProactiveEventKind,
+        build_v2_tool_declarations,
+    )
+    from .prompts import PromptMode, SYSTEM_PROMPT, build_system_prompt, build_tool_declarations
+    from .video_recorder import SegmentedVideoRecorder, TimeSlicePacket, find_ffmpeg_binary
+
+_EXPORTS: dict[str, tuple[str, str]] = {
+    "DEFAULT_ACTIVITY_STATES": (".decision_engine", "DEFAULT_ACTIVITY_STATES"),
+    "DEFAULT_SCREEN_STATES": (".decision_engine", "DEFAULT_SCREEN_STATES"),
+    "NEGATIVE_AUDIT_QUESTIONS": (".decision_engine", "NEGATIVE_AUDIT_QUESTIONS"),
+    "GeminiDecision2Engine": (".decision_engine", "GeminiDecision2Engine"),
+    "VideoAuditReport": (".decision_engine", "VideoAuditReport"),
+    "default_usage_path": (".decision_engine", "default_usage_path"),
+    "normalize_proxy_env": (".decision_engine", "normalize_proxy_env"),
+    "record_v2_api_usage": (".decision_engine", "record_v2_api_usage"),
+    "GeminiEmbedding2Memory": (".embedding_memory", "GeminiEmbedding2Memory"),
+    "SimilarMatch": (".embedding_memory", "SimilarMatch"),
+    "TransitionMatch": (".embedding_memory", "TransitionMatch"),
+    "centered_cosine_similarity": (".embedding_memory", "centered_cosine_similarity"),
+    "compute_state_delta": (".embedding_memory", "compute_state_delta"),
+    "cosine_similarity": (".embedding_memory", "cosine_similarity"),
+    "normalize_vector": (".embedding_memory", "normalize_vector"),
+    "subtract_vectors": (".embedding_memory", "subtract_vectors"),
+    "AdapterFrameSource": (".frame_pipeline", "AdapterFrameSource"),
+    "CapturedFrame": (".frame_pipeline", "CapturedFrame"),
+    "FrameSource": (".frame_pipeline", "FrameSource"),
+    "MssFrameSource": (".frame_pipeline", "MssFrameSource"),
+    "ReplayFrameSource": (".frame_pipeline", "ReplayFrameSource"),
+    "SyntheticFrameSource": (".frame_pipeline", "SyntheticFrameSource"),
+    "crop_roi_hd": (".frame_pipeline", "crop_roi_hd"),
+    "draw_som_overlay": (".frame_pipeline", "draw_som_overlay"),
+    "mad_frame_diff": (".frame_pipeline", "mad_frame_diff"),
+    "overlay_norm_grid": (".frame_pipeline", "overlay_norm_grid"),
+    "prepare_jpeg_frame": (".frame_pipeline", "prepare_jpeg_frame"),
+    "should_send_frame": (".frame_pipeline", "should_send_frame"),
+    "GeminiLiveDriver": (".gemini_driver", "GeminiLiveDriver"),
+    "LiveSessionStats": (".gemini_driver", "LiveSessionStats"),
+    "ToolDispatcher": (".gemini_driver", "ToolDispatcher"),
+    "DEFAULT_V2_SYSTEM_INSTRUCTION": (".orchestrator_v2", "DEFAULT_V2_SYSTEM_INSTRUCTION"),
+    "DEFAULT_V2_WORKDIR": (".orchestrator_v2", "DEFAULT_V2_WORKDIR"),
+    "AutoloopV2Session": (".orchestrator_v2", "AutoloopV2Session"),
+    "PatchworkV2Session": (".orchestrator_v2", "PatchworkV2Session"),
+    "StageV2Report": (".orchestrator_v2", "StageV2Report"),
+    "capture_hwnd_image": (".orchestrator_v2", "capture_hwnd_image"),
+    "serialize_proactive_event": (".orchestrator_v2", "serialize_proactive_event"),
+    "GeminiLiveProactiveSession": (".proactive_live", "GeminiLiveProactiveSession"),
+    "ProactiveEvent": (".proactive_live", "ProactiveEvent"),
+    "ProactiveEventKind": (".proactive_live", "ProactiveEventKind"),
+    "build_v2_tool_declarations": (".proactive_live", "build_v2_tool_declarations"),
+    "PromptMode": (".prompts", "PromptMode"),
+    "SYSTEM_PROMPT": (".prompts", "SYSTEM_PROMPT"),
+    "build_system_prompt": (".prompts", "build_system_prompt"),
+    "build_tool_declarations": (".prompts", "build_tool_declarations"),
+    "SegmentedVideoRecorder": (".video_recorder", "SegmentedVideoRecorder"),
+    "TimeSlicePacket": (".video_recorder", "TimeSlicePacket"),
+    "find_ffmpeg_binary": (".video_recorder", "find_ffmpeg_binary"),
+}
+
+__getattr__, __dir__ = attach_lazy(__name__, globals(), _EXPORTS)
 
 __all__ = [
     "AdapterFrameSource",

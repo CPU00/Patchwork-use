@@ -1231,125 +1231,222 @@ class TaskEngine:
 
         self._flush_pending_events(task_id, pending_start)
 
-        # Execute handler
-        try:
-            raw_result = handler(step_spec, ctx)
-            result: dict[str, Any] = dict(raw_result) if isinstance(raw_result, dict) else {"value": raw_result}
-        except Exception as exc:
-            err = str(exc) or exc.__class__.__name__
-            fail_status = self._record_step_failure(
-                task_id=task_id,
-                step=target,
-                attempt_row_id=attempt_row_id,
-                attempt_no=attempt_no,
-                error=err,
-                result_json="{}",
-                verify_failed=False,
-            )
-            return (fail_status, True, False, target.step_index)
+        # Background claim heartbeat keeps lease alive while handler/verifier runs (N-02)
+        stop_hb = threading.Event()
+        hb_interval = max(0.05, min(self.step_lease_ttl_s / 3.0, 5.0))
+        ttl_ns = int(self.step_lease_ttl_s * 1_000_000_000)
 
-        res_json = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
-        verifier = self._verifiers.get(target.action)
-        if verifier is not None:
-            verify_ns = time.time_ns()
-            pending_ver: list[tuple[str, dict[str, Any]]] = []
-            with self._immediate_tx() as conn:
-                conn.execute(
-                    """
-                    UPDATE steps
-                    SET status = 'VERIFYING', result_json = ?, updated_ns = ?
-                    WHERE task_id = ? AND step_id = ?
-                    """,
-                    (res_json, verify_ns, task_id, target.step_id),
-                )
-                conn.execute(
-                    "UPDATE tasks SET status = 'VERIFYING', updated_ns = ? WHERE task_id = ?",
-                    (verify_ns, task_id),
-                )
-                pending_ver = self._emit_events_in_tx(
-                    conn,
-                    task_id,
-                    [
-                        (
-                            "step.verifying",
-                            {"task_id": task_id, "step_id": target.step_id, "attempt_no": attempt_no},
+        def _heartbeat_loop() -> None:
+            while not stop_hb.wait(hb_interval):
+                now_hb = time.time_ns()
+                new_exp = now_hb + ttl_ns
+                try:
+                    with self._immediate_tx() as hb_conn:
+                        hb_cur = hb_conn.execute(
+                            """
+                            UPDATE steps
+                            SET lease_expires_ns = ?, updated_ns = ?
+                            WHERE task_id = ? AND step_id = ?
+                              AND status IN ('RUNNING', 'VERIFYING')
+                              AND claim_owner = ?
+                            """,
+                            (new_exp, now_hb, task_id, target.step_id, self._worker_id),
                         )
-                    ],
-                    ts_ns=verify_ns,
-                )
-            self._flush_pending_events(task_id, pending_ver)
+                        if hb_cur.rowcount == 0:
+                            break
+                except (sqlite3.Error, RuntimeError):
+                    break
 
-            verify_ctx = {**ctx, "result": result}
+        hb_thread = threading.Thread(
+            target=_heartbeat_loop,
+            name=f"pw-step-hb-{target.step_id[:16]}",
+            daemon=True,
+        )
+        hb_thread.start()
+
+        try:
+            # Execute handler
             try:
-                ok, reason = verifier(step_spec, verify_ctx)
+                raw_result = handler(step_spec, ctx)
+                result: dict[str, Any] = (
+                    dict(raw_result) if isinstance(raw_result, dict) else {"value": raw_result}
+                )
             except Exception as exc:
-                ok, reason = False, f"Verifier exception: {exc}"
-            if not ok:
+                err = str(exc) or exc.__class__.__name__
                 fail_status = self._record_step_failure(
                     task_id=task_id,
                     step=target,
                     attempt_row_id=attempt_row_id,
                     attempt_no=attempt_no,
-                    error=reason or "verification_failed",
-                    result_json=res_json,
-                    verify_failed=True,
+                    error=err,
+                    result_json="{}",
+                    verify_failed=False,
                 )
                 return (fail_status, True, False, target.step_index)
 
-        # Mark step SUCCEEDED (batched with task update and events)
-        done_ns = time.time_ns()
-        pending_ok: list[tuple[str, dict[str, Any]]] = []
-        with self._immediate_tx() as conn:
-            conn.execute(
-                """
-                UPDATE attempts
-                SET status = 'SUCCEEDED', finished_ns = ?, result_json = ?, error = ''
-                WHERE attempt_id = ?
-                """,
-                (done_ns, res_json, attempt_row_id),
-            )
-            conn.execute(
-                """
-                UPDATE steps
-                SET status = 'SUCCEEDED', result_json = ?, last_error = '',
-                    claim_owner = '', lease_expires_ns = 0, updated_ns = ?
-                WHERE task_id = ? AND step_id = ?
-                """,
-                (res_json, done_ns, task_id, target.step_id),
-            )
-            all_done = self._all_steps_succeeded_on_conn(conn, task_id)
-            final_task_status: TaskStatus = "SUCCEEDED" if all_done else "RUNNING"
-            conn.execute(
-                "UPDATE tasks SET status = ?, last_error = '', updated_ns = ? WHERE task_id = ?",
-                (final_task_status, done_ns, task_id),
-            )
-            evs_ok: list[tuple[str, dict[str, Any]]] = []
-            if verifier is None:
-                evs_ok.append(
-                    (
-                        "step.verifying",
-                        {"task_id": task_id, "step_id": target.step_id, "attempt_no": attempt_no},
+            res_json = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
+            verifier = self._verifiers.get(target.action)
+            if verifier is not None:
+                verify_ns = time.time_ns()
+                pending_ver: list[tuple[str, dict[str, Any]]] = []
+                claim_lost_ver = False
+                cur_task_st_ver: TaskStatus = task_status
+                with self._immediate_tx() as conn:
+                    ver_cur = conn.execute(
+                        """
+                        UPDATE steps
+                        SET status = 'VERIFYING', result_json = ?, updated_ns = ?
+                        WHERE task_id = ? AND step_id = ? AND claim_owner = ?
+                        """,
+                        (res_json, verify_ns, task_id, target.step_id, self._worker_id),
                     )
-                )
-            evs_ok.append(
-                (
-                    "step.succeeded",
-                    {
-                        "task_id": task_id,
-                        "step_id": target.step_id,
-                        "attempt_no": attempt_no,
-                        "reconciled": False,
-                    },
-                )
-            )
-            if all_done:
-                evs_ok.append(("task.succeeded", {"task_id": task_id}))
-            pending_ok = self._emit_events_in_tx(conn, task_id, evs_ok, ts_ns=done_ns)
-        self._flush_pending_events(task_id, pending_ok)
+                    if ver_cur.rowcount == 0:
+                        claim_lost_ver = True
+                        t_row = conn.execute(
+                            "SELECT status FROM tasks WHERE task_id = ?",
+                            (task_id,),
+                        ).fetchone()
+                        if t_row is not None:
+                            cur_task_st_ver = cast(TaskStatus, str(t_row[0]))
+                        pending_ver = self._emit_events_in_tx(
+                            conn,
+                            task_id,
+                            [
+                                (
+                                    "step.claim_lost",
+                                    {
+                                        "task_id": task_id,
+                                        "step_id": target.step_id,
+                                        "phase": "verifying",
+                                        "worker_id": self._worker_id,
+                                    },
+                                )
+                            ],
+                            ts_ns=verify_ns,
+                        )
+                    else:
+                        conn.execute(
+                            "UPDATE tasks SET status = 'VERIFYING', updated_ns = ? WHERE task_id = ?",
+                            (verify_ns, task_id),
+                        )
+                        pending_ver = self._emit_events_in_tx(
+                            conn,
+                            task_id,
+                            [
+                                (
+                                    "step.verifying",
+                                    {"task_id": task_id, "step_id": target.step_id, "attempt_no": attempt_no},
+                                )
+                            ],
+                            ts_ns=verify_ns,
+                        )
+                self._flush_pending_events(task_id, pending_ver)
+                if claim_lost_ver:
+                    return (cur_task_st_ver, False, True, target.step_index)
 
-        if cached_step_results is not None:
-            cached_step_results[target.step_id] = result
-        return (final_task_status, True, False, target.step_index + 1)
+                verify_ctx = {**ctx, "result": result}
+                try:
+                    ok, reason = verifier(step_spec, verify_ctx)
+                except Exception as exc:
+                    ok, reason = False, f"Verifier exception: {exc}"
+                if not ok:
+                    fail_status = self._record_step_failure(
+                        task_id=task_id,
+                        step=target,
+                        attempt_row_id=attempt_row_id,
+                        attempt_no=attempt_no,
+                        error=reason or "verification_failed",
+                        result_json=res_json,
+                        verify_failed=True,
+                    )
+                    return (fail_status, True, False, target.step_index)
+
+            # Mark step SUCCEEDED (fenced by claim_owner)
+            done_ns = time.time_ns()
+            pending_ok: list[tuple[str, dict[str, Any]]] = []
+            claim_lost_ok = False
+            final_task_status: TaskStatus = task_status
+            with self._immediate_tx() as conn:
+                ok_cur = conn.execute(
+                    """
+                    UPDATE steps
+                    SET status = 'SUCCEEDED', result_json = ?, last_error = '',
+                        claim_owner = '', lease_expires_ns = 0, updated_ns = ?
+                    WHERE task_id = ? AND step_id = ? AND claim_owner = ?
+                    """,
+                    (res_json, done_ns, task_id, target.step_id, self._worker_id),
+                )
+                if ok_cur.rowcount == 0:
+                    claim_lost_ok = True
+                    t_row = conn.execute(
+                        "SELECT status FROM tasks WHERE task_id = ?",
+                        (task_id,),
+                    ).fetchone()
+                    if t_row is not None:
+                        final_task_status = cast(TaskStatus, str(t_row[0]))
+                    pending_ok = self._emit_events_in_tx(
+                        conn,
+                        task_id,
+                        [
+                            (
+                                "step.claim_lost",
+                                {
+                                    "task_id": task_id,
+                                    "step_id": target.step_id,
+                                    "phase": "succeeded",
+                                    "worker_id": self._worker_id,
+                                },
+                            )
+                        ],
+                        ts_ns=done_ns,
+                    )
+                else:
+                    conn.execute(
+                        """
+                        UPDATE attempts
+                        SET status = 'SUCCEEDED', finished_ns = ?, result_json = ?, error = ''
+                        WHERE attempt_id = ?
+                        """,
+                        (done_ns, res_json, attempt_row_id),
+                    )
+                    all_done = self._all_steps_succeeded_on_conn(conn, task_id)
+                    final_task_status = "SUCCEEDED" if all_done else "RUNNING"
+                    conn.execute(
+                        "UPDATE tasks SET status = ?, last_error = '', updated_ns = ? WHERE task_id = ?",
+                        (final_task_status, done_ns, task_id),
+                    )
+                    evs_ok: list[tuple[str, dict[str, Any]]] = []
+                    if verifier is None:
+                        evs_ok.append(
+                            (
+                                "step.verifying",
+                                {"task_id": task_id, "step_id": target.step_id, "attempt_no": attempt_no},
+                            )
+                        )
+                    evs_ok.append(
+                        (
+                            "step.succeeded",
+                            {
+                                "task_id": task_id,
+                                "step_id": target.step_id,
+                                "attempt_no": attempt_no,
+                                "reconciled": False,
+                            },
+                        )
+                    )
+                    if all_done:
+                        evs_ok.append(("task.succeeded", {"task_id": task_id}))
+                    pending_ok = self._emit_events_in_tx(conn, task_id, evs_ok, ts_ns=done_ns)
+            self._flush_pending_events(task_id, pending_ok)
+            if claim_lost_ok:
+                return (final_task_status, False, True, target.step_index)
+
+            if cached_step_results is not None:
+                cached_step_results[target.step_id] = result
+            return (final_task_status, True, False, target.step_index + 1)
+        finally:
+            stop_hb.set()
+            hb_thread.join(timeout=1.0)
 
     def run_step(self, task_id: str) -> TaskSnapshot:
         """Advance a task by one durable step tick with crash-safe reconciliation."""
@@ -1371,62 +1468,87 @@ class TaskEngine:
         can_retry = attempt_no < step.max_attempts
         next_status: TaskStatus = "RETRYING" if can_retry else "FAILED"
         pending: list[tuple[str, dict[str, Any]]] = []
+        final_status: TaskStatus = next_status
         with self._immediate_tx() as conn:
-            conn.execute(
-                """
-                UPDATE attempts
-                SET status = 'FAILED', finished_ns = ?, result_json = ?, error = ?
-                WHERE attempt_id = ?
-                """,
-                (now, result_json, error, attempt_row_id),
-            )
-            conn.execute(
+            f_cur = conn.execute(
                 """
                 UPDATE steps
                 SET status = ?, last_error = ?, claim_owner = '',
                     lease_expires_ns = 0, updated_ns = ?
-                WHERE task_id = ? AND step_id = ?
+                WHERE task_id = ? AND step_id = ? AND claim_owner = ?
                 """,
-                (next_status, error, now, task_id, step.step_id),
+                (next_status, error, now, task_id, step.step_id, self._worker_id),
             )
-            conn.execute(
-                "UPDATE tasks SET status = ?, last_error = ?, updated_ns = ? WHERE task_id = ?",
-                (next_status, error, now, task_id),
-            )
-            if can_retry:
-                evs = [
-                    (
-                        "step.retrying",
-                        {
-                            "task_id": task_id,
-                            "step_id": step.step_id,
-                            "attempt_no": attempt_no,
-                            "max_attempts": step.max_attempts,
-                            "error": error,
-                            "verify_failed": verify_failed,
-                        },
-                    )
-                ]
+            if f_cur.rowcount == 0:
+                t_row = conn.execute(
+                    "SELECT status FROM tasks WHERE task_id = ?",
+                    (task_id,),
+                ).fetchone()
+                if t_row is not None:
+                    final_status = cast(TaskStatus, str(t_row[0]))
+                pending = self._emit_events_in_tx(
+                    conn,
+                    task_id,
+                    [
+                        (
+                            "step.claim_lost",
+                            {
+                                "task_id": task_id,
+                                "step_id": step.step_id,
+                                "phase": "failed",
+                                "worker_id": self._worker_id,
+                            },
+                        )
+                    ],
+                    ts_ns=now,
+                )
             else:
-                evs = [
-                    (
-                        "step.failed",
-                        {
-                            "task_id": task_id,
-                            "step_id": step.step_id,
-                            "attempt_no": attempt_no,
-                            "error": error,
-                            "verify_failed": verify_failed,
-                        },
-                    ),
-                    (
-                        "task.failed",
-                        {"task_id": task_id, "step_id": step.step_id, "error": error},
-                    ),
-                ]
-            pending = self._emit_events_in_tx(conn, task_id, evs, ts_ns=now)
+                conn.execute(
+                    """
+                    UPDATE attempts
+                    SET status = 'FAILED', finished_ns = ?, result_json = ?, error = ?
+                    WHERE attempt_id = ?
+                    """,
+                    (now, result_json, error, attempt_row_id),
+                )
+                conn.execute(
+                    "UPDATE tasks SET status = ?, last_error = ?, updated_ns = ? WHERE task_id = ?",
+                    (next_status, error, now, task_id),
+                )
+                if can_retry:
+                    evs = [
+                        (
+                            "step.retrying",
+                            {
+                                "task_id": task_id,
+                                "step_id": step.step_id,
+                                "attempt_no": attempt_no,
+                                "max_attempts": step.max_attempts,
+                                "error": error,
+                                "verify_failed": verify_failed,
+                            },
+                        )
+                    ]
+                else:
+                    evs = [
+                        (
+                            "step.failed",
+                            {
+                                "task_id": task_id,
+                                "step_id": step.step_id,
+                                "attempt_no": attempt_no,
+                                "error": error,
+                                "verify_failed": verify_failed,
+                            },
+                        ),
+                        (
+                            "task.failed",
+                            {"task_id": task_id, "step_id": step.step_id, "error": error},
+                        ),
+                    ]
+                pending = self._emit_events_in_tx(conn, task_id, evs, ts_ns=now)
         self._flush_pending_events(task_id, pending)
-        return next_status
+        return final_status
 
     def run_until_done(self, task_id: str, *, max_ticks: int = 100) -> TaskSnapshot:
         """Drive ``run_step`` until the task reaches a terminal state or ``max_ticks``."""

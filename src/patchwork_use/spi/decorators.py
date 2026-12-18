@@ -9,6 +9,7 @@ import inspect
 from typing import Any
 
 from ..core.policy import ActionSideEffect
+from ..kernel.types import CommitPointSpec
 
 _CTX_PARAM_NAMES: frozenset[str] = frozenset({"ctx", "context", "cap_ctx", "capability_ctx"})
 _PARAMS_DICT_NAMES: frozenset[str] = frozenset({"params", "payload", "options", "arguments", "data", "args"})
@@ -39,6 +40,11 @@ class CapabilitySpec:
     verifier: Callable[..., Any] | None = None
     reconciler: Callable[..., Any] | None = None
     adapter_name: str = "custom_spi"
+    commit_point: bool = False
+    commit_reason: str = ""
+    commit_requires_report: bool = False
+    reliability: float = 1.0
+    params_schema: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -52,6 +58,10 @@ class CapabilitySpec:
             "adapter_name": self.adapter_name,
             "has_verifier": self.verifier is not None,
             "has_reconciler": self.reconciler is not None,
+            "commit_point": bool(self.commit_point),
+            "commit_reason": self.commit_reason,
+            "reliability": float(self.reliability),
+            "params_schema": dict(self.params_schema),
         }
 
 
@@ -289,6 +299,11 @@ def capability(
     timeout_s: float = 30.0,
     description: str = "",
     adapter_name: str = "custom_spi",
+    commit_point: bool = False,
+    commit_reason: str = "",
+    commit_requires_report: bool = False,
+    reliability: float = 1.0,
+    params_schema: dict[str, Any] | None = None,
 ) -> Callable[[Callable[..., Any]], CapabilityCallable]:
     """Decorator registering a typed capability handler with gateway and verification metadata."""
     clean_name = name.strip()
@@ -310,8 +325,40 @@ def capability(
             timeout_s=float(timeout_s),
             description=description or first_line,
             adapter_name=adapter_name.strip() or "custom_spi",
+            commit_point=bool(commit_point),
+            commit_reason=commit_reason,
+            commit_requires_report=bool(commit_requires_report),
+            reliability=max(0.0, min(1.0, float(reliability))),
+            params_schema=dict(params_schema or {}),
         )
         return CapabilityCallable(spec)
+
+    return _decorator
+
+
+def commit_point(
+    reason: str = "",
+    *,
+    requires_report: bool = False,
+) -> Callable[[CapabilityCallable], CapabilityCallable]:
+    """Decorator marking a ``@capability`` as a domain commit point requiring explicit confirmation."""
+
+    def _decorator(cap: CapabilityCallable) -> CapabilityCallable:
+        if not isinstance(cap, CapabilityCallable):
+            raise TypeError("@commit_point must decorate a @capability callable")
+        cap.spec.commit_point = True
+        cap.spec.commit_reason = reason or cap.spec.commit_reason
+        cap.spec.commit_requires_report = bool(requires_report)
+        setattr(
+            cap,
+            "_commit_point_spec",
+            CommitPointSpec(
+                capability=cap.spec.name,
+                reason=cap.spec.commit_reason,
+                requires_report=cap.spec.commit_requires_report,
+            ),
+        )
+        return cap
 
     return _decorator
 
@@ -322,6 +369,7 @@ __all__ = [
     "CapabilitySpec",
     "ObserverHook",
     "capability",
+    "commit_point",
     "invoke_capability_handler",
     "invoke_capability_verifier",
 ]
