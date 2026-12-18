@@ -1,0 +1,71 @@
+[build-system]
+requires = ["hatchling>=1.25.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "patchwork-pack-game"
+version = "0.1.0"
+description = "Open-source game automation, reflex execution, and evidence-fused QA domain pack for Patchwork-Use."
+requires-python = ">=3.12"
+license = { text = "MIT" }
+authors = [
+  { name = "Patchwork-Use Contributors" },
+]
+keywords = [
+  "patchwork-use",
+  "domain-pack",
+  "game-automation",
+  "qa-automation",
+  "maaframework",
+  "mcp",
+  "computer-use",
+]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Software Development :: Testing",
+]
+dependencies = [
+  "patchwork-use>=0.1.4",
+  "pillow>=11.0.0",
+  "numpy>=2.0.0",
+]
+
+[project.optional-dependencies]
+maa = [
+  "maafw>=5.0.0",
+]
+capture = [
+  "mss>=10.0.0",
+]
+cv = [
+  "opencv-python-headless>=4.10.0",
+]
+ocr = [
+  "rapidocr-onnxruntime>=1.3.0",
+]
+dev = [
+  "pytest>=8.3.0",
+  "pyright>=1.1.400",
+  "ruff>=0.8.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/patchwork_pack_game"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.pyright]
+pythonVersion = "3.12"
+typeCheckingMode = "standard"
+include = ["src", "tests"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 110

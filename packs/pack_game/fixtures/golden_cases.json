@@ -1,0 +1,186 @@
+{
+  "schema_version": "1.0",
+  "pack": "pack-game",
+  "cases": [
+    {
+      "id": "true_pass_quest_journey",
+      "description": "End-to-end quest completion journey mutates quests and wallet tables, survives cold restart, passes EvidenceFusion, and distills a VerifiedSkill.",
+      "setup": {
+        "initial_screen": "title",
+        "silent_noop_mode": false,
+        "visual_conflict_mode": false,
+        "cold_restart_rollback_mode": false,
+        "curtain_ticks": 0
+      },
+      "kind": "recipe",
+      "recipe": "game.execute_journey",
+      "params": {
+        "journey": {
+          "journey_id": "quest_daily_01",
+          "title": "Daily Quest Completion",
+          "steps": [
+            {
+              "step_id": "enter_lobby",
+              "action": "run_task",
+              "params": {
+                "task_name": "enter_lobby"
+              }
+            },
+            {
+              "step_id": "complete_quest",
+              "action": "run_task",
+              "params": {
+                "task_name": "complete_quest",
+                "params": {
+                  "quest_id": "daily_01"
+                }
+              }
+            }
+          ],
+          "expected_mutated_tables": [
+            "quests",
+            "wallet"
+          ],
+          "verify_cold_restart": true,
+          "distill_skill_id": "skill_daily_quest_01",
+          "tags": [
+            "quest",
+            "golden"
+          ]
+        }
+      },
+      "expected": {
+        "ok": true,
+        "distilled_status": "verified",
+        "conflict": false
+      }
+    },
+    {
+      "id": "false_pass_silent_server_noop",
+      "description": "Backend task returns ok=true and transitions UI to reward, but silent_noop_mode suppresses DB mutation so game.state_mutated rejects the false pass.",
+      "setup": {
+        "initial_screen": "lobby",
+        "silent_noop_mode": true,
+        "visual_conflict_mode": false,
+        "cold_restart_rollback_mode": false,
+        "curtain_ticks": 0
+      },
+      "kind": "recipe",
+      "recipe": "game.execute_journey",
+      "params": {
+        "journey": {
+          "journey_id": "silent_noop_quest",
+          "title": "Silent Server No-op Detection",
+          "steps": [
+            {
+              "step_id": "complete_quest",
+              "action": "run_task",
+              "params": {
+                "task_name": "complete_quest",
+                "params": {
+                  "quest_id": "daily_noop"
+                }
+              }
+            }
+          ],
+          "expected_mutated_tables": [
+            "quests",
+            "wallet"
+          ],
+          "verify_cold_restart": false,
+          "distill_skill_id": ""
+        }
+      },
+      "expected": {
+        "ok": false,
+        "failed_verifier": "game.state_mutated"
+      }
+    },
+    {
+      "id": "popup_curtain_interrupt_recovery",
+      "description": "Unexpected popup overlay and multi-tick transition curtain are preempted locally by ReflexLoopEngine without LLM calls until lobby stabilizes.",
+      "setup": {
+        "initial_screen": "popup",
+        "silent_noop_mode": false,
+        "visual_conflict_mode": false,
+        "cold_restart_rollback_mode": false,
+        "curtain_ticks": 3
+      },
+      "kind": "recipe",
+      "recipe": "game.dismiss_overlays",
+      "params": {
+        "target_screen": "lobby",
+        "timeout_s": 5.0,
+        "poll_interval_ms": 2.0,
+        "vote_window": 2
+      },
+      "expected": {
+        "ok": true,
+        "stop_reason": "condition_met",
+        "final_screen": "lobby",
+        "min_interrupts": 2
+      }
+    },
+    {
+      "id": "visual_telemetry_conflict_detected",
+      "description": "Local visual/CV observer detects an error overlay contradicting semantic game.state, surfacing a deterministic EvidenceFusion conflict.",
+      "setup": {
+        "initial_screen": "lobby",
+        "silent_noop_mode": false,
+        "visual_conflict_mode": true,
+        "cold_restart_rollback_mode": false,
+        "curtain_ticks": 0
+      },
+      "kind": "verify",
+      "assertions": [
+        "game.no_visual_telemetry_conflict"
+      ],
+      "expected": {
+        "ok": false,
+        "conflict": true
+      }
+    },
+    {
+      "id": "cold_restart_rollback_detected",
+      "description": "In-memory mutation succeeds during play but fails to persist across a cold restart, caught by game.cold_restart_persisted.",
+      "setup": {
+        "initial_screen": "lobby",
+        "silent_noop_mode": false,
+        "visual_conflict_mode": false,
+        "cold_restart_rollback_mode": true,
+        "curtain_ticks": 0
+      },
+      "kind": "recipe",
+      "recipe": "game.execute_journey",
+      "params": {
+        "journey": {
+          "journey_id": "cold_restart_rollback_test",
+          "title": "Cold Restart Persistence Check",
+          "steps": [
+            {
+              "step_id": "claim_reward",
+              "action": "run_task",
+              "params": {
+                "task_name": "claim_reward",
+                "params": {
+                  "gold": 250,
+                  "item": "relic"
+                }
+              }
+            }
+          ],
+          "expected_mutated_tables": [
+            "wallet",
+            "inventory"
+          ],
+          "verify_cold_restart": true,
+          "distill_skill_id": ""
+        }
+      },
+      "expected": {
+        "ok": false,
+        "failed_verifier": "game.cold_restart_persisted"
+      }
+    }
+  ]
+}

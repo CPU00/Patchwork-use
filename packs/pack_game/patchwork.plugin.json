@@ -1,0 +1,63 @@
+{
+  "name": "pack-game",
+  "version": "0.1.0",
+  "capabilities": [
+    "game.run_task",
+    "game.stop_task",
+    "game.click_target",
+    "game.send_key",
+    "game.input_sequence",
+    "game.wait_state",
+    "game.reflex_run",
+    "game.observe_telemetry",
+    "game.distill_skill",
+    "game.commit_destructive"
+  ],
+  "observations": [
+    "game.window",
+    "game.state",
+    "game.telemetry",
+    "game.visual"
+  ],
+  "verifiers": [
+    "game.telemetry_clean",
+    "game.state_mutated",
+    "game.cold_restart_persisted",
+    "game.no_visual_telemetry_conflict",
+    "game.architecture_compliant"
+  ],
+  "recipes": [
+    "game.dismiss_overlays",
+    "game.execute_journey",
+    "game.farming_loop",
+    "game.qa_wave"
+  ],
+  "commit_points": [
+    "game.commit_destructive"
+  ],
+  "resources": [
+    "desktop_input",
+    "game.window",
+    "game.state"
+  ],
+  "permissions": [
+    "game.read",
+    "game.input",
+    "game.task",
+    "game.distill",
+    "game.destructive"
+  ],
+  "supports": [
+    "code_mode",
+    "mcp_v2",
+    "snapshot_rollback",
+    "channel_fallback",
+    "evidence_fusion",
+    "reflex_loop",
+    "maa_framework",
+    "ok_mcp",
+    "rpc_shim"
+  ],
+  "entry_point": "patchwork_pack_game.pack:create_game_pack",
+  "description": "Generic game automation, reflex execution, and multi-signal QA verification Domain Pack for Patchwork-Use supporting MaaFramework, ok-script MCP, JSON-RPC shims, Win32 local input, and deterministic offline simulation."
+}
