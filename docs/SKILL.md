@@ -9,6 +9,20 @@ This skill defines the standard operating procedure (SOP) for AI agents using **
 
 ---
 
+## 0. Fast Bail-Out Gate (10-Second Scope Check)
+
+Name the missing capability first. If existing tools cover the task, use them unless the user explicitly requires an integration. Load only missing components. Check `patchwork-use doctor --json` only if needed.
+
+Before reading repository docs, probing API keys, or importing any `Patchwork-Use` module, check four conditions:
+1. Is the input strictly **offline & static** (local MP4/images/files, no live GUI or interactive app state loop)?
+2. Is the task **one-off** (will not be replayed repeatedly at batch scale)?
+3. Are there **zero external side effects, cross-process resource leases, or crash-resume requirements**?
+4. Does your host agent already possess sufficient **native vision, code, and domain reasoning** (e.g., native multimodal vision + `OpenCV`/`FFmpeg`/Python)?
+
+> **Rule**: If all four are **YES**, **bail out immediately at Step 0** and solve the task directly with native tools. Do **not** spend turns troubleshooting proxies/keys or force-fitting a single local helper (such as `mad_frame_diff`) just to satisfy nominal framework usage — the recorded runs showed extra work and one strategy change (see [CASE-STUDY-NEGATIVE-CONTROL.md](CASE-STUDY-NEGATIVE-CONTROL.md)).
+
+---
+
 ## 1. Core Operating Principles
 
 1. **Free-First Routing & Hard Cost Caps**

@@ -289,6 +289,7 @@ def test_channel_router_tiers_fallback_budget_cache_registry_and_search() -> Non
     router.register(
         "canvas.read",
         _p2_handler,
+        side_effect="read_only",
         tier=int(ChannelTier.P2_LOCAL_CV_OCR),
         provider_name="ocr",
         estimated_latency_ms=40.0,
@@ -297,6 +298,7 @@ def test_channel_router_tiers_fallback_budget_cache_registry_and_search() -> Non
     router.register(
         "canvas.read",
         _p0_handler,
+        side_effect="read_only",
         tier=int(ChannelTier.P0_NATIVE_API),
         provider_name="bridge",
         estimated_latency_ms=5.0,
@@ -362,6 +364,7 @@ def test_channel_router_tiers_fallback_budget_cache_registry_and_search() -> Non
     router.register(
         "cache.demo",
         _cached_handler,
+        side_effect="read_only",
         tier=int(ChannelTier.P0_NATIVE_API),
         provider_name="mem",
         cache_ttl_s=10.0,

@@ -6,6 +6,43 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [0.1.5] — 2026-12-20
+
+**Zero-Dependency Stdlib Kernel, DomainPack SPI & Game Packs, ChannelRouter Write-Safety, MCP v2 / Code Mode / Preflight Doctor, Upgraded Layer 1 & Layer 3 Primitives, 1,270-Asset Full-Corpus Triage & Offline-Video Negative Control**
+
+### Added
+- **Zero-Dependency Stdlib Kernel, `DomainPack` SPI, `ChannelRouter`, `CodeModeRunner`, `Session` & `MCP v2` (`kernel/`, `spi/`, `runtime/`, `agents/mcp_v2.py`, `preflight.py`)**:
+  - Extracted stdlib-only `patchwork_use.kernel` (`ActionOutcome`, `ArtifactRef`, `ArtifactStore`, `ChannelTier`, `CommitPointSpec`, `Evidence`, `ExecutionProfile`, `Expectation`, `ObservationSnapshot`, `ObservationDelta`, `ResponseEnvelope`, `RunProgramResult`, `StateEntity`, `VerificationReport`, `WorldModel`, `is_unc_or_device_path`, `safe_resolve_local_path`).
+  - Added `DomainPack` SPI (`@observer`, `@verifier`, `@recipe`, `@commit_point`, `load_domain_pack`, `run_pack_conformance`), `Session` / `PatchworkHost`, `MiddlewarePipeline`, `EvidenceFusion`, `ExpectationEvaluator`, `CodeModeRunner`, and `PatchworkMcpV2Server`.
+  - Hardened `ChannelRouter` with explicit `side_effect="read_only"` opt-in for TTL caching/fallback and fail-closed `WRITE_OUTCOME_UNKNOWN` non-retry semantics on uncertain mutating outcomes (allowing fallback only on explicit pre-dispatch `execution_status="not_applied"`).
+  - Added lightweight local-inventory preflight (`src/patchwork_use/preflight.py`, `patchwork-use doctor --json`) reporting Python, Pillow, `pack_game`, and FFmpeg discovery without loading cloud SDKs or credentials.
+- **Open-Source Game Domain Packs & Independent Evaluation Harnesses (`packs/pack_game/`, `packs/pack_game_sts2/`, `benchmarks/sts2_study/`)**:
+  - Added `patchwork-pack-game` (`packs/pack_game/`): MaaFramework / ok-mcp / HTTP-RPC backends, bounded reflex loop, timestamped capture, and L4 grounding ladder kept outside the core kernel.
+  - Added read-only `patchwork-pack-game-sts2` (`packs/pack_game_sts2/`): Slay the Spire 2 compact v14 combat snapshot normalization, independent `ScreenEvidence` + `TemplateProbe`, `native` / `visual` / `hybrid` (`shadow` & `require_marker`) observation modes, offline replay verification CLI, and research protocol ([`packs/pack_game_sts2/RESEARCH.md`](packs/pack_game_sts2/RESEARCH.md)).
+  - Added `benchmarks/sts2_study/` independent research tools: Clopper-Pearson paired win-rate scorer (`paired.py`), exhaustive 64-problem single-turn context-distractor suite (`turns.py`), and reproducible public CSV reanalysis (`external.py`).
+- **Layer 1 General-Purpose `GeminiDecision2Engine` Primitives (`live/decision_engine.py`, `live/__init__.py`)**:
+  - Added `evaluate_decision`, `evaluate_against_reference`, `compare_candidates`, `evaluate_with_escalation`, `evaluate_decision_batch`, and `run_swiss_comparison`, plus helper primitives `make_text_part`, `make_image_part`, `summarize_score_answer`, `route_noul_gates`, `fit_plackett_luce`, `ScoreDistributionStats`, `GateRoutingResult`, `DecisionResult`, `CandidateComparisonResult`, `EscalatedDecisionResult`, and `SwissComparisonResult`.
+  - **Empirical motivation**: Live 347-call free-tier benchmarks exposed (a) severe U-shaped slot bias on 4-card comparisons (`CARD_B` won `1/64` vs `CARD_D` `16/64`), resolved via `K//2` cyclic half-shift (`shift_mode="reverse_2"`, cutting best-slot spread `3.5×` and worst-slot spread `8.9×`) paired with explicit `tie_indistinguishable` fallback and soft Plackett-Luce aggregation; (b) small-subject gate drop-off at `900px high` (`0/8` vs `8/8` at `2048px ultra_high`), resolved via lazy Pass 1 → Pass 2 `evaluate_with_escalation`; and (c) tail-latency spikes (`53–114 s`) on free-tier bulk runs, resolved via per-client `timeout_s`, `free_only=True` strict non-fallback retries, and crash-resumable JSONL `evaluate_decision_batch`.
+- **Layer 3 MRL, Clustering & OCR-Safe Visual Primitives (`live/embedding_memory.py`, `live/__init__.py`)**:
+  - Added `timeout_s`, `free_only`, `max_retries`, and `retry_backoff_s` to `GeminiEmbedding2Memory`, plus `embed_image_visual` (neutral visual prompt prefix), `truncate_and_normalize` (Matryoshka prefix truncation + L2 re-normalization), `match_centered_prototypes`, and `cluster_near_duplicates`.
+  - **Empirical motivation**: Live Matryoshka (`3072 → 768 → 256-D`) and OCR ablation benchmarks showed `768-D` matches `3072-D` accuracy at `4×` lower storage, corpus-mean centering expands cross-class cosine margin by `~6×` (`0.0857 → 0.5260`), and unprompted image embeddings of annotated sheets drift into OCR-text subspace (`cosine 0.765–0.784` vs visual-hinted embeddings).
+- **1,270-Asset Blind Full-Corpus Empirical Case Study ([`docs/CASE-STUDY-FULL-CORPUS-TRIAGE.md`](docs/CASE-STUDY-FULL-CORPUS-TRIAGE.md))**:
+  - Validated all upgraded Layer 1 & Layer 3 APIs end-to-end across `1,270` anonymized visual assets (`2,773` live cloud calls, `100%` Free tier, `0` Paid calls, `0` logged failures): documented Free-tier `gemini-embedding-2` `100 RPM` ceiling (`~77 RPM` pacing → `240/240` ok), `Pass 2` `2048px ultra_high` recovery (`164/260 = 63.1%`), `24/24` debiased `reverse_2` / Swiss Plackett-Luce tournaments, and `61`-item `100%`-crop subagent validation (`92.98%` Stage 1 hard-gate precision, `75.44%` micro-defect discovery rate).
+- **Offline Video Negative Control, Component Overhead Probe & Honest Scope Guidance ([`docs/CASE-STUDY-NEGATIVE-CONTROL.md`](docs/CASE-STUDY-NEGATIVE-CONTROL.md), [`docs/INTEGRATION.md`](docs/INTEGRATION.md), [`docs/INTEGRATION-PROBE.md`](docs/INTEGRATION-PROBE.md), [`docs/REFERENCE-GEMINI-PIPELINE.md`](docs/REFERENCE-GEMINI-PIPELINE.md), [`docs/README.md`](docs/README.md), [`docs/SKILL.md`](docs/SKILL.md), `benchmarks/integration_probe.py`)**:
+  - Documented the `2×2` `174`-question offline MP4 negative control (`+6%` time / `+20%` quota tax with zero causal gain on `GPT 6.3 Astra low + Codex`; `-16.09 pct` tool-distraction strategy collapse on `DeepSeek-V4.1-Flash + DSH`; `0` cloud API calls invoked) and added a 4-tier suitability table (`Recommended / Usable / Unnecessary / Not Recommended`) plus `SKILL.md` Step 0 Fast Bail-Out Gate.
+  - Added reproducible local import & call overhead measurements (`5.96 ms` package import, `2.5 µs` `ChannelRouter` dispatch, `10.1 µs` `Session`, `37.8 µs` in-process MCP v2 JSON) and separated optional Gemini pipeline details into `docs/REFERENCE-GEMINI-PIPELINE.md`.
+
+### Fixed & Hardened
+- **Preserved `ScoreAnswer.legend` & Windows-Safe Atomic Usage Accounting (`live/decision_engine.py`)**:
+  - Fixed `_serialize_answer` dropping `ScoreAnswer.legend` on SDK response objects (preventing 0-based vs 1-based score-axis ambiguity).
+  - Added PID/thread-scoped temporary filenames and bounded `PermissionError` retry around `os.replace` in `record_v2_api_usage` to prevent transient Windows file-lock contention under concurrent batch workers.
+  - Added pre-flight `_validate_input_payload` validation rejecting unsupported `ultra_high` on non-image media and `resolution` on audio blocks before sending network requests.
+- **Typecheck & CI Coverage (`.github/workflows/ci.yml`, `src/`, `tests/`)**:
+  - Resolved all `pyright` type errors across `decision_engine.py`, `embedding_memory.py` (`Mapping[str, Sequence[float]]` covariance), `channel_router.py` (typed `uncertain_write` tuple eliminating unbound-variable paths), and Layer 1/3 test suites (`0` errors).
+  - Added offline `packs/pack_game` and `packs/pack_game_sts2` verification steps to `.github/workflows/ci.yml`.
+
+---
+
 ## [0.1.4] — 2026-12-18
 
 **Composable Middle-Layer Positioning, Formal Downstream SPI Kit, Multi-Resource Cross-Process Leases, Server-Enforced Security Boundaries, Centered `Δz` Memory & Empirical Pilot Studies**

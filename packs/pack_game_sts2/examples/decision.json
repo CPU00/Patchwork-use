@@ -1,0 +1,27 @@
+{
+  "ok": true,
+  "request_id": "offline-example",
+  "data": {
+    "state": {
+      "version": 14, "screen": "COMBAT", "in_combat": true, "turn": 2, "run_id": "synthetic",
+      "multiplayer": null, "available_actions": ["play_card", "end_turn"],
+      "combat": {
+        "player": {"hp": "31/70", "energy": 2, "block": 3},
+        "action_readiness": {"can_use_combat_actions": true, "actions_settled": true, "modal_open": false},
+        "hand": [
+          {"i": 0, "cid": 35, "card_id": "EXAMPLE_ATTACK", "playable": true, "target": "enemy", "targets": [1], "energy_cost": 1},
+          {"i": 1, "cid": 17, "card_id": "EXAMPLE_ATTACK", "playable": false, "target": "enemy", "targets": [], "why": "disabled"},
+          {"i": 2, "cid": 38, "card_id": "EXAMPLE_DEFENSE", "playable": true, "target": null, "targets": [], "energy_cost": 1}
+        ],
+        "enemies": [
+          {"i": 0, "enemy_id": "EXAMPLE_A", "hp": "9/20", "alive": true, "hittable": false},
+          {"i": 1, "enemy_id": "EXAMPLE_B", "hp": "16/32", "alive": true, "hittable": true, "intents": [{"damage": 3, "hits": 2, "total_damage": 6}]}
+        ]
+      }
+    },
+    "available_actions": [
+      {"name": "play_card", "requires_index": true, "requires_target": false},
+      {"name": "end_turn"}
+    ]
+  }
+}

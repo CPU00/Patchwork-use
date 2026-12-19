@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 
 from ._lazy import attach_lazy
 
-__version__ = "0.1.4"
+__version__ = "0.1.5"
 
 if TYPE_CHECKING:
     from .core import (

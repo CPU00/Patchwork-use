@@ -54,6 +54,8 @@ htmlcov/
 .env
 .env.*
 !.env.example
+scripts/key.txt
+scripts/*key*.txt
 *.pem
 *.key
 *.p12

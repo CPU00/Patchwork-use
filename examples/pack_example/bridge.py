@@ -209,6 +209,7 @@ class StudioCanvasApp:
             if not via_fallback and self.fail_p0_select_subject:
                 return {
                     "ok": False,
+                    "execution_status": "not_applied",
                     "reason": "P0_NATIVE_SELECT_SUBJECT_UNAVAILABLE",
                     "confidence": 0.0,
                 }

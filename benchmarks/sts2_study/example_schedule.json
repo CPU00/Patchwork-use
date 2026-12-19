@@ -1,0 +1,11 @@
+{
+  "version": "v0.115.0",
+  "character": "Ironclad",
+  "ascension": "A10",
+  "rules": "synthetic format example only",
+  "budget": "example only",
+  "cohort": "agent",
+  "baseline": "direct",
+  "candidate": "shadow",
+  "seeds": ["DEMO1","DEMO2","DEMO3","DEMO4"]
+}

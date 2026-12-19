@@ -755,6 +755,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     sub = ap.add_subparsers(dest="cmd", required=True)
 
+    from .preflight import add_doctor
+
+    add_doctor(sub)
+
     p_api = sub.add_parser("check-api", help="Verify Gemini API keys & 1-frame gemini-4-live WebSocket smoke")
     p_api.add_argument("--tier", choices=["free", "paid", "both"], default="free")
     p_api.set_defaults(func=cmd_check_api)

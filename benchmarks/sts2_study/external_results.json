@@ -1,0 +1,85 @@
+{
+  "source": "https://raw.githubusercontent.com/hmty-CHEN/AlphaDefect-Public/e7b9e721301563f6058285f637e0052b7708c17e/results",
+  "scope": "External Ironclad A10, v0.113.1, not Patchwork. R1 and AB1 are separate pools.",
+  "sha256": {
+    "ablation/A0_074B_raw.csv": "22a1bc516ece5f2008854ebdd45598667fec716c77bfa6bead4e82a0b6af5a29",
+    "ablation/A1_074B_raw.csv": "728406923c948a55051dfa23073c75e5e4a05f4b83fa2fd2e03bf295e9fe8591",
+    "ablation/E1_074B_raw.csv": "b93882daafba09659d7d56b8690b01514c943320ecae66830178d89adb9c1b84",
+    "ablation/E3_074B_raw.csv": "5977d5d77eacd0243bcd2de9aae350c1a445f287c2349914bf6d3f50c3dae498",
+    "table3/table3_ironclad_r1_greedy.csv": "2b29b23f0ad761cc617fdf8e0d61f7d9a70678626d5e3059d1a467e39ae7710c",
+    "table3/table3_ironclad_r1_greedy-sims0.csv": "b4e2423711f6ad3d8bb3d93a38383a2c14566312da9f12797dccccacd8b0d517",
+    "table3/table3_ironclad_r1_search-boss-elite.csv": "210328f1d4cae2c0f813a48e9739f7faf9766c2791a4a61815615dacab0a150b"
+  },
+  "results": {
+    "R1_search_vs_greedy": {
+      "n": 1000,
+      "base_wins": 679,
+      "candidate_wins": 731,
+      "both_win": 588,
+      "both_fail": 178,
+      "gains": 143,
+      "regressions": 91,
+      "delta_pp": 5.2,
+      "paired_ci95_pp": [
+        1.4815,
+        9.6841
+      ]
+    },
+    "R1_sims0_vs_greedy": {
+      "n": 1000,
+      "base_wins": 679,
+      "candidate_wins": 677,
+      "both_win": 677,
+      "both_fail": 321,
+      "gains": 0,
+      "regressions": 2,
+      "delta_pp": -0.2,
+      "paired_ci95_pp": [
+        -0.8097,
+        0.6287
+      ]
+    },
+    "AB1_no_entity_ID": {
+      "n": 1000,
+      "base_wins": 573,
+      "candidate_wins": 0,
+      "both_win": 0,
+      "both_fail": 427,
+      "gains": 0,
+      "regressions": 573,
+      "delta_pp": -57.3,
+      "paired_ci95_pp": [
+        -60.8232,
+        -52.9035
+      ]
+    },
+    "AB1_no_engine_preview": {
+      "n": 1000,
+      "base_wins": 573,
+      "candidate_wins": 490,
+      "both_win": 349,
+      "both_fail": 286,
+      "gains": 141,
+      "regressions": 224,
+      "delta_pp": -8.3,
+      "paired_ci95_pp": [
+        -13.6644,
+        -3.5919
+      ]
+    },
+    "AB1_no_combat_practice": {
+      "n": 1000,
+      "base_wins": 573,
+      "candidate_wins": 581,
+      "both_win": 389,
+      "both_fail": 235,
+      "gains": 192,
+      "regressions": 184,
+      "delta_pp": 0.8,
+      "paired_ci95_pp": [
+        -3.9757,
+        5.7081
+      ]
+    }
+  }
+}

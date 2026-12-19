@@ -10,12 +10,13 @@ similarity, zero extra dependencies) for:
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 import hashlib
 import json
 import math
 from pathlib import Path
+import random
 import sqlite3
 import struct
 import threading
@@ -109,6 +110,121 @@ def compute_state_delta(
     return delta
 
 
+def truncate_and_normalize(vec: Sequence[float], dim: int) -> list[float]:
+    """Matryoshka (MRL) prefix truncation to ``dim`` followed by L2 re-normalization."""
+    target_dim = int(dim)
+    if target_dim <= 0:
+        raise ValueError(f"dim must be positive, got {dim!r}")
+    if target_dim > len(vec):
+        raise ValueError(f"Cannot truncate vector of length {len(vec)} to dim={target_dim}")
+    return normalize_vector(vec[:target_dim])
+
+
+def match_centered_prototypes(
+    query_vec: Sequence[float],
+    prototypes_by_class: Mapping[str, Sequence[float]],
+    mean_vec: Sequence[float] | None = None,
+) -> dict[str, Any]:
+    """Score a query vector against labeled class prototypes using corpus-mean-centered cosine."""
+    if not prototypes_by_class:
+        raise ValueError("prototypes_by_class must not be empty")
+    scores: dict[str, float] = {}
+    for cls_name, proto in prototypes_by_class.items():
+        scores[str(cls_name)] = round(centered_cosine_similarity(query_vec, proto, mean_vec), 4)
+    ranked = sorted(scores.items(), key=lambda kv: (-kv[1], kv[0]))
+    best_cls, best_score = ranked[0]
+    if len(ranked) >= 2:
+        ru_cls, ru_score = ranked[1]
+        margin = round(best_score - ru_score, 4)
+    else:
+        ru_cls, ru_score, margin = "", 0.0, round(best_score, 4)
+    return {
+        "best_class": best_cls,
+        "best_score": best_score,
+        "runner_up_class": ru_cls,
+        "runner_up_score": ru_score,
+        "margin": margin,
+        "scores": scores,
+    }
+
+
+def cluster_near_duplicates(
+    vectors_by_id: Mapping[str, Sequence[float]],
+    *,
+    threshold: float = 0.87,
+    centered: bool = True,
+    mean_vec: Sequence[float] | None = None,
+) -> list[list[str]]:
+    """Group near-duplicate items via connected components over (optionally centered) cosine >= ``threshold``."""
+    ids = sorted(str(k) for k in vectors_by_id.keys())
+    n = len(ids)
+    if n == 0:
+        return []
+    if n == 1:
+        return [[ids[0]]]
+
+    vecs = [[float(x) for x in vectors_by_id[i]] for i in ids]
+    dim = len(vecs[0])
+    if any(len(v) != dim for v in vecs):
+        raise ValueError("All vectors in vectors_by_id must share the same dimension")
+
+    eff_mean: list[float] | None = None
+    if centered:
+        if mean_vec is not None:
+            if len(mean_vec) != dim:
+                raise ValueError(f"mean_vec dimension mismatch: {len(mean_vec)} != {dim}")
+            eff_mean = [float(x) for x in mean_vec]
+        else:
+            inv_n = 1.0 / float(n)
+            eff_mean = [sum(vecs[r][c] for r in range(n)) * inv_n for c in range(dim)]
+
+    parent = list(range(n))
+
+    def _find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def _union(a: int, b: int) -> None:
+        ra, rb = _find(a), _find(b)
+        if ra != rb:
+            if ra < rb:
+                parent[rb] = ra
+            else:
+                parent[ra] = rb
+
+    if np is not None:
+        mat = np.asarray(vecs, dtype=np.float64)
+        if eff_mean is not None:
+            mat = mat - np.asarray(eff_mean, dtype=np.float64)
+        norms = np.linalg.norm(mat, axis=1, keepdims=True)
+        safe = np.where(norms > 1e-12, norms, 1.0)
+        unit = mat / safe
+        unit[norms[:, 0] <= 1e-12] = 0.0
+        sim_mat = unit @ unit.T
+        rows, cols = np.where(np.triu(sim_mat >= float(threshold), k=1))
+        for r, c in zip(rows.tolist(), cols.tolist()):
+            _union(int(r), int(c))
+    else:
+        proc = [normalize_vector(subtract_vectors(v, eff_mean)) if eff_mean is not None else normalize_vector(v) for v in vecs]
+        for i in range(n):
+            vi = proc[i]
+            for j in range(i + 1, n):
+                dot = sum(x * y for x, y in zip(vi, proc[j]))
+                if dot >= threshold:
+                    _union(i, j)
+
+    buckets: dict[int, list[str]] = {}
+    for idx, iid in enumerate(ids):
+        root = _find(idx)
+        buckets.setdefault(root, []).append(iid)
+
+    clusters = [sorted(members) for members in buckets.values()]
+    clusters.sort(key=lambda grp: (-len(grp), grp[0]))
+    return clusters
+
+
 def _deterministic_dry_run_vector(seed_bytes: bytes, dim: int) -> list[float]:
     """Generate a reproducible unit-normalized ``dim``-dimensional float vector for ``dry_run``."""
     out: list[float] = []
@@ -193,6 +309,7 @@ class GeminiEmbedding2Memory:
         api_key_resolver: ApiKeyResolver | None = None,
         default_proxy: str | None = None,
         budget_controller: Any | None = None,
+        timeout_s: float | None = None,
     ) -> None:
         self.db_path = Path(db_path)
         self.env_file = env_file
@@ -206,6 +323,7 @@ class GeminiEmbedding2Memory:
         )
         self._default_proxy = default_proxy
         self.budget_controller: Any | None = budget_controller
+        self.timeout_s: float | None = float(timeout_s) if timeout_s is not None else None
         self._clients: dict[KeyTier, Any] = {}
         self._client_lock = threading.Lock()
         self._db_lock = threading.RLock()
@@ -306,9 +424,12 @@ class GeminiEmbedding2Memory:
                 from google import genai  # type: ignore[import-not-found]
 
                 api_key, _source = self._api_key_resolver(tier, self.env_file)
+                http_opts: Any = {"api_version": self.api_version}
+                if self.timeout_s is not None and self.timeout_s > 0:
+                    http_opts["timeout"] = int(round(self.timeout_s * 1000.0))
                 client = genai.Client(
                     api_key=api_key,
-                    http_options={"api_version": self.api_version},
+                    http_options=http_opts,
                 )
             self._clients[tier] = client
             return client
@@ -332,53 +453,81 @@ class GeminiEmbedding2Memory:
         *,
         contents: list[Any],
         meta: dict[str, Any] | None = None,
+        free_only: bool = False,
+        max_retries: int = 0,
+        retry_backoff_s: float = 1.0,
     ) -> tuple[list[float], dict[str, Any]]:
-        """Invoke ``client.models.embed_content`` with free-first -> paid fallback."""
+        """Invoke ``client.models.embed_content`` with free-first -> optional paid fallback.
+
+        When ``free_only=True``, the paid client/key is NEVER accessed; transient/quota errors
+        are retried strictly on the free tier up to ``max_retries``.
+        """
         from google.genai import types  # type: ignore[import-not-found]
 
         cfg = types.EmbedContentConfig(output_dimensionality=self.output_dimensionality)
         fallback_reason = ""
         t0 = time.perf_counter()
+        attempts_allowed = max(1, int(max_retries) + 1)
 
-        try:
-            free_client = self._get_client("free")
-            resp = free_client.models.embed_content(
-                model=self.model,
-                contents=contents,
-                config=cfg,
-            )
-            vec = self._extract_embedding_values(resp)
-            latency_ms = (time.perf_counter() - t0) * 1000.0
-            record_v2_api_usage(
-                self.usage_path,
-                model=self.model,
-                tier_used="free",
-                fallback_reason="",
-                ok=True,
-                latency_ms=latency_ms,
-                meta=meta,
-            )
-            return vec, {
-                "tier_used": "free",
-                "fallback_reason": "",
-                "latency_ms": round(latency_ms, 2),
-                "dim": len(vec),
-                "dry_run": False,
-            }
-        except Exception as free_exc:
-            fallback_reason = f"{type(free_exc).__name__}: {str(free_exc)[:200]}"
-            if not is_quota_or_transient_error(free_exc):
+        last_free_exc: Exception | None = None
+        for attempt in range(attempts_allowed):
+            try:
+                free_client = self._get_client("free")
+                resp = free_client.models.embed_content(
+                    model=self.model,
+                    contents=contents,
+                    config=cfg,
+                )
+                vec = self._extract_embedding_values(resp)
                 latency_ms = (time.perf_counter() - t0) * 1000.0
                 record_v2_api_usage(
                     self.usage_path,
                     model=self.model,
                     tier_used="free",
                     fallback_reason="",
-                    ok=False,
+                    ok=True,
                     latency_ms=latency_ms,
-                    meta=meta,
+                    meta={**(meta or {}), "attempts": attempt + 1} if meta is not None else {"attempts": attempt + 1},
                 )
-                raise
+                return vec, {
+                    "tier_used": "free",
+                    "fallback_reason": "",
+                    "latency_ms": round(latency_ms, 2),
+                    "dim": len(vec),
+                    "dry_run": False,
+                }
+            except Exception as free_exc:
+                last_free_exc = free_exc
+                fallback_reason = f"{type(free_exc).__name__}: {str(free_exc)[:200]}"
+                if not is_quota_or_transient_error(free_exc):
+                    latency_ms = (time.perf_counter() - t0) * 1000.0
+                    record_v2_api_usage(
+                        self.usage_path,
+                        model=self.model,
+                        tier_used="free",
+                        fallback_reason="",
+                        ok=False,
+                        latency_ms=latency_ms,
+                        meta=meta,
+                    )
+                    raise
+                if attempt + 1 < attempts_allowed:
+                    delay = min(20.0, retry_backoff_s * (1.5 ** attempt) + random.uniform(0.0, 0.25))
+                    time.sleep(delay)
+
+        if free_only:
+            latency_ms = (time.perf_counter() - t0) * 1000.0
+            record_v2_api_usage(
+                self.usage_path,
+                model=self.model,
+                tier_used="free",
+                fallback_reason=f"{fallback_reason} | free_only=True",
+                ok=False,
+                latency_ms=latency_ms,
+                meta=meta,
+            )
+            assert last_free_exc is not None
+            raise last_free_exc
 
         if self.budget_controller is not None:
             auth = self.budget_controller.authorize_call(
@@ -441,11 +590,21 @@ class GeminiEmbedding2Memory:
         self,
         text: str,
         *,
+        free_only: bool = False,
+        max_retries: int = 0,
+        retry_backoff_s: float = 1.0,
         dry_run: bool = False,
     ) -> tuple[list[float], dict[str, Any]]:
-        """Embed plain text into a 768-D float vector."""
+        """Embed plain text into an ``output_dimensionality``-D float vector."""
         effective_text = text.strip() or "empty_clip_summary"
-        return self.embed_text_or_image(text=effective_text, jpeg_bytes=None, dry_run=dry_run)
+        return self.embed_text_or_image(
+            text=effective_text,
+            jpeg_bytes=None,
+            free_only=free_only,
+            max_retries=max_retries,
+            retry_backoff_s=retry_backoff_s,
+            dry_run=dry_run,
+        )
 
     def embed_video_clip(
         self,
@@ -499,9 +658,12 @@ class GeminiEmbedding2Memory:
         text: str = "",
         jpeg_bytes: bytes | None = None,
         *,
+        free_only: bool = False,
+        max_retries: int = 0,
+        retry_backoff_s: float = 1.0,
         dry_run: bool = False,
     ) -> tuple[list[float], dict[str, Any]]:
-        """Embed text and/or a JPEG screenshot into a 768-D float vector."""
+        """Embed text and/or a JPEG screenshot into an ``output_dimensionality``-D float vector."""
         if not text.strip() and not jpeg_bytes:
             raise ValueError("Provide at least one of text or jpeg_bytes.")
 
@@ -530,6 +692,32 @@ class GeminiEmbedding2Memory:
                 "text_len": len(text),
                 "jpeg_bytes": len(jpeg_bytes) if jpeg_bytes else 0,
             },
+            free_only=free_only,
+            max_retries=max_retries,
+            retry_backoff_s=retry_backoff_s,
+        )
+
+    def embed_image_visual(
+        self,
+        jpeg_bytes: bytes,
+        *,
+        visual_hint: str = "picture of visual scene and subject",
+        free_only: bool = False,
+        max_retries: int = 1,
+        retry_backoff_s: float = 1.0,
+        dry_run: bool = False,
+    ) -> tuple[list[float], dict[str, Any]]:
+        """Embed an image with a neutral visual prompt prefix to suppress OCR-text subspace drift."""
+        if not jpeg_bytes:
+            raise ValueError("jpeg_bytes must not be empty.")
+        hint = visual_hint.strip() or "picture of visual scene and subject"
+        return self.embed_text_or_image(
+            text=hint,
+            jpeg_bytes=jpeg_bytes,
+            free_only=free_only,
+            max_retries=max_retries,
+            retry_backoff_s=retry_backoff_s,
+            dry_run=dry_run,
         )
 
     def _get_latest_zone_vector(self, zone: str) -> list[float] | None:
@@ -1024,9 +1212,12 @@ __all__ = [
     "SimilarMatch",
     "TransitionMatch",
     "centered_cosine_similarity",
+    "cluster_near_duplicates",
     "compute_state_delta",
     "cosine_similarity",
     "is_quota_or_transient_error",
+    "match_centered_prototypes",
     "normalize_vector",
     "subtract_vectors",
+    "truncate_and_normalize",
 ]

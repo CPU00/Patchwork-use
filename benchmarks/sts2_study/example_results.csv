@@ -1,0 +1,9 @@
+seed,arm,controller,participant,outcome,wall_s
+DEMO1,baseline,direct,,loss,245
+DEMO1,candidate,shadow,,win,1830
+DEMO2,baseline,direct,,win,2600
+DEMO2,candidate,shadow,,takeover,1232
+DEMO3,baseline,direct,,win,2342
+DEMO3,candidate,shadow,,win,2120
+DEMO4,baseline,direct,,loss,621
+DEMO4,candidate,shadow,,timeout,3600

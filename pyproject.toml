@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "patchwork-use"
-version = "0.1.4"
+version = "0.1.5"
 description = "Multi-model computer-use orchestration framework with 4-state arbitration, grounded UI control, and self-healing incident bundles."
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -71,7 +71,7 @@ dev = [
 ]
 
 [project.scripts]
-patchwork-use = "patchwork_use.cli:main"
+patchwork-use = "patchwork_use.preflight:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/patchwork_use"]

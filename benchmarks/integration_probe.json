@@ -1,0 +1,199 @@
+{
+  "imports_ms_modules_threads_events": {
+    "patchwork_use": [
+      [
+        6.0,
+        10,
+        1,
+        []
+      ],
+      [
+        5.73,
+        10,
+        1,
+        []
+      ],
+      [
+        5.96,
+        10,
+        1,
+        []
+      ]
+    ],
+    "patchwork_use.preflight": [
+      [
+        29.19,
+        30,
+        1,
+        []
+      ],
+      [
+        21.67,
+        30,
+        1,
+        []
+      ],
+      [
+        21.8,
+        30,
+        1,
+        []
+      ]
+    ],
+    "patchwork_use.runtime.channel_router": [
+      [
+        61.97,
+        48,
+        1,
+        []
+      ],
+      [
+        69.16,
+        48,
+        1,
+        []
+      ],
+      [
+        66.46,
+        48,
+        1,
+        []
+      ]
+    ],
+    "patchwork_use.runtime.session": [
+      [
+        159.49,
+        96,
+        1,
+        []
+      ],
+      [
+        104.2,
+        96,
+        1,
+        []
+      ],
+      [
+        101.13,
+        96,
+        1,
+        []
+      ]
+    ],
+    "patchwork_use.cli": [
+      [
+        416.93,
+        303,
+        1,
+        []
+      ],
+      [
+        398.07,
+        303,
+        1,
+        []
+      ],
+      [
+        369.36,
+        303,
+        1,
+        []
+      ]
+    ]
+  },
+  "warm_us_median_p95": [
+    {
+      "direct": [
+        0.2,
+        0.2
+      ],
+      "router": [
+        3.7,
+        4.5
+      ],
+      "session": [
+        10.1,
+        18.7
+      ],
+      "code_mode": [
+        69.25,
+        128.3
+      ],
+      "mcp_in_process_json": [
+        37.2,
+        58.8
+      ]
+    },
+    {
+      "direct": [
+        0.1,
+        0.2
+      ],
+      "router": [
+        2.5,
+        2.9
+      ],
+      "session": [
+        10.2,
+        12.2
+      ],
+      "code_mode": [
+        72.25,
+        173.2
+      ],
+      "mcp_in_process_json": [
+        37.8,
+        49.9
+      ]
+    },
+    {
+      "direct": [
+        0.1,
+        0.2
+      ],
+      "router": [
+        2.5,
+        2.6
+      ],
+      "session": [
+        10.0,
+        13.0
+      ],
+      "code_mode": [
+        70.0,
+        135.9
+      ],
+      "mcp_in_process_json": [
+        43.35,
+        99.8
+      ]
+    }
+  ],
+  "synthetic_media": {
+    "4": {
+      "mad": 0.0149,
+      "direct_hits": 30,
+      "stride6_hits": 5,
+      "mad_gate_1_hits": 0
+    },
+    "16": {
+      "mad": 0.283,
+      "direct_hits": 30,
+      "stride6_hits": 5,
+      "mad_gate_1_hits": 0
+    },
+    "64": {
+      "mad": 4.5354,
+      "direct_hits": 30,
+      "stride6_hits": 5,
+      "mad_gate_1_hits": 30
+    },
+    "128": {
+      "mad": 18.0986,
+      "direct_hits": 30,
+      "stride6_hits": 5,
+      "mad_gate_1_hits": 30
+    }
+  }
+}
+

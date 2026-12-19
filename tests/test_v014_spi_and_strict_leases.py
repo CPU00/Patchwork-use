@@ -96,7 +96,7 @@ def _release_holder(proc: subprocess.Popen[str]) -> None:
 
 
 def test_version_and_spi_exports() -> None:
-    assert __version__ == "0.1.4"
+    assert tuple(int(p) for p in __version__.split(".")[:3]) >= (0, 1, 4)
     for sym in (
         PluginManifest,
         capability,

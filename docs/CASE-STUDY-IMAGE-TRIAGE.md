@@ -150,6 +150,7 @@ This pilot directly instantiates Patchwork-Use's core **`Explore → Distill →
 
 ## Related Architecture & Benchmark Docs
 
+- [CASE-STUDY-FULL-CORPUS-TRIAGE.md](CASE-STUDY-FULL-CORPUS-TRIAGE.md) — Follow-up full-corpus empirical study (`N = 1,270` blind assets, `2,773` Free-tier calls, `0` Paid calls) validating `Patchwork-Use` Layer 1 escalation/Swiss Plackett-Luce, Layer 3 RPM-paced visual embeddings, and `100%`-crop subagent auditing.
 - [ARCHITECTURE.md](ARCHITECTURE.md) — Core 5-layer heterogeneous orchestration, `GeminiDecision2Engine`, and `GeminiEmbedding2Memory`.
 - [SPI.md](SPI.md) — Exposing custom image-triage capabilities as `@capability` handlers with `.verify(...)` postconditions.
 - [BENCHMARK-DESIGN.md](BENCHMARK-DESIGN.md) — `PatchworkBench v1` (`Pending Execution`) suite covering OS-Harm, Durable-Chaos, Distill-Amortize, and Coding-Agent-MCP tracks.

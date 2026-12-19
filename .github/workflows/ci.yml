@@ -47,6 +47,17 @@ jobs:
       - name: Check documentation drift
         run: python -B -X utf8 scripts/check_docs_drift.py
 
+      - name: Check open-source Game Pack tests
+        run: |
+          python -m pip install --no-deps ./packs/pack_game
+          python -B -X utf8 -m pytest -q packs/pack_game/tests
+
+      - name: Check read-only STS2 pack with offline inputs
+        run: |
+          python -m pip install --no-deps ./packs/pack_game_sts2
+          python -B -X utf8 -m pytest -q packs/pack_game_sts2/tests
+          python -B -X utf8 packs/pack_game_sts2/examples/inspect_game.py hybrid
+
       - name: Run distilled skill catalog suite
         run: python -B -X utf8 examples/distill_catalog_suite.py
 

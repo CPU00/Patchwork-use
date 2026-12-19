@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from dataclasses import dataclass, field
 import json
 import threading
 import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from typing import Any
 
 from ..capabilities.registry import CapabilityRegistry
@@ -264,6 +264,16 @@ class ChannelRouter:
                 reason=f"CAPABILITY_NOT_FOUND:{cap_key}",
             )
 
+        # Session authorizes the primary provider's effect. Never switch effect
+        # classes during budget reordering or fallback.
+        effect = providers[0].side_effect
+        if any(p.side_effect != effect for p in providers):
+            return ChannelRouteResult(
+                ok=False, capability=cap_key, reason=f"MIXED_SIDE_EFFECTS:{cap_key}"
+            )
+        read_only = effect == "read_only"
+        use_cache = use_cache and read_only
+
         if max_tier is not None:
             providers = [p for p in providers if p.tier <= int(max_tier)]
             if not providers:
@@ -295,6 +305,7 @@ class ChannelRouter:
         best_low_conf: tuple[ChannelProvider, dict[str, Any], float, float] | None = None
         last_reason = f"ALL_CHANNELS_FAILED:{cap_key}"
 
+        uncertain_write: tuple[ChannelProvider, str, float] | None = None
         for prov in providers:
             t_label = channel_tier_label(prov.tier)
 
@@ -353,11 +364,20 @@ class ChannelRouter:
                         "reason": err_reason,
                     }
                 )
+                if not read_only:
+                    uncertain_write = (prov, t_label, elapsed_ms)
+                    break
                 continue
 
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
             ok = bool(res.get("ok", True))
-            conf = float(res.get("confidence", prov.reliability if ok else 0.0))
+            try:
+                conf = float(res.get("confidence", prov.reliability if ok else 0.0))
+                if not 0.0 <= conf <= 1.0:
+                    raise ValueError
+            except (ValueError, TypeError, OverflowError):
+                ok, conf = False, 0.0
+                res["reason"] = "INVALID_CONFIDENCE"
             conf = max(0.0, min(1.0, conf))
 
             with self._lock:
@@ -393,6 +413,19 @@ class ChannelRouter:
                     attempts=attempts,
                 )
 
+            # A provider may decline before dispatch. No other failure or
+            # low-confidence response authorizes a second mutation.
+            if not read_only and not (
+                res.get("ok") is False and res.get("execution_status") == "not_applied"
+            ):
+                uncertain_write = (prov, t_label, elapsed_ms)
+                last_reason = str(res.get("reason") or ("LOW_CONFIDENCE" if ok else "CHANNEL_FAILED"))
+                attempts.append({
+                    "provider": prov.provider_name, "tier": prov.tier, "tier_label": t_label,
+                    "ok": False, "confidence": conf, "latency_ms": elapsed_ms, "reason": last_reason,
+                })
+                break
+
             if ok and conf < float(min_confidence):
                 reason = f"LOW_CONFIDENCE:{conf:.3f}<{float(min_confidence):.3f}"
                 last_reason = reason
@@ -423,6 +456,20 @@ class ChannelRouter:
                     "latency_ms": round(elapsed_ms, 3),
                     "reason": reason,
                 }
+            )
+
+        if uncertain_write is not None:
+            u_prov, u_tier_label, u_elapsed_ms = uncertain_write
+            return ChannelRouteResult(
+                ok=False,
+                capability=cap_key,
+                chosen_provider=u_prov.provider_name,
+                chosen_tier=u_prov.tier,
+                chosen_tier_label=u_tier_label,
+                latency_ms=u_elapsed_ms,
+                attempts=attempts,
+                reason=f"WRITE_OUTCOME_UNKNOWN:{last_reason}",
+                result={"requires_reconciliation": True},
             )
 
         if best_low_conf is not None:

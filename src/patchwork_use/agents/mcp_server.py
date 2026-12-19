@@ -46,7 +46,7 @@ SUPPORTED_MCP_PROTOCOL_VERSIONS: tuple[str, ...] = (
 try:
     from .. import __version__ as _PKG_VERSION
 except Exception:  # noqa: BLE001
-    _PKG_VERSION = "0.1.4"
+    _PKG_VERSION = "0.1.5"
 
 SERVER_VERSION: str = str(_PKG_VERSION)
 
