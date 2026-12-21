@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
+import os
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-import os
 from pathlib import Path
-import time
 from typing import TYPE_CHECKING, Any, Literal
 
 from ..core.cost_guard import BudgetExceededError
@@ -16,6 +16,7 @@ from ..core.gateway import (
     ActionGateway,
     ActionIntent,
     GatewayDecision,
+    validate_window_and_coord_freshness,
 )
 from ..kernel.contracts import SnapshotProviderProtocol
 from ..kernel.paths import is_unc_or_device_path, safe_resolve_local_path
@@ -72,6 +73,7 @@ class MiddlewareContext:
             lease_epoch=self.lease_epoch if lease_epoch is None else lease_epoch,
             world_revision=self.world_revision if world_revision is None else world_revision,
             execution_mode="blocked",
+            trace_id=self.intent.trace_id,
         )
 
 
@@ -213,6 +215,7 @@ class DryRunMiddleware(GatewayMiddleware):
             lease_epoch=ctx.lease_epoch,
             world_revision=rev,
             execution_mode="simulated",
+            trace_id=ctx.intent.trace_id,
         )
 
 
@@ -266,22 +269,11 @@ class LeaseAndFreshnessMiddleware(GatewayMiddleware):
         if intent.deadline_ns is not None and time.monotonic_ns() > intent.deadline_ns:
             return ctx.blocked("DEADLINE_EXCEEDED")
 
-        active_hwnd = ctx.gateway.world_state.active_hwnd
-        if (
-            intent.expected_hwnd is not None
-            and intent.expected_hwnd != 0
-            and active_hwnd != 0
-            and intent.expected_hwnd != active_hwnd
-        ):
-            return ctx.blocked(
-                "STALE_WINDOW",
-                detail={
-                    "ok": False,
-                    "reason": "STALE_WINDOW",
-                    "expected_hwnd": intent.expected_hwnd,
-                    "active_hwnd": active_hwnd,
-                },
-            )
+        snap = ctx.gateway.world_state.snapshot()
+        win_err = validate_window_and_coord_freshness(intent, snap)
+        if win_err is not None:
+            win_reason, win_detail = win_err
+            return ctx.blocked(win_reason, detail=win_detail)
 
         if (
             intent.observed_revision is not None
@@ -433,12 +425,14 @@ class PolicyMiddleware(GatewayMiddleware):
     name = "security_policy"
 
     def before(self, ctx: MiddlewareContext) -> GatewayDecision | None:
-        policy_decision = ctx.gateway.policy_engine.evaluate_intent(ctx.intent)
+        snap = ctx.gateway.world_state.snapshot()
+        policy_decision = ctx.gateway.policy_engine.evaluate_intent(ctx.intent, world_state=snap)
         if not policy_decision.allowed:
             rev = ctx.gateway.world_state.record_event(
                 "action_policy_blocked",
                 {
                     "action_id": ctx.intent.action_id,
+                    "trace_id": ctx.intent.trace_id,
                     "source": ctx.intent.source,
                     "capability": ctx.intent.capability,
                     "reason": policy_decision.reason,
@@ -525,6 +519,7 @@ class MiddlewarePipeline:
                     lease_epoch=ctx.lease_epoch,
                     world_revision=rev,
                     execution_mode="executed",
+                    trace_id=ctx.intent.trace_id,
                 )
             else:
                 ok = bool(res.get("ok", True))
@@ -564,6 +559,7 @@ class MiddlewarePipeline:
                     lease_epoch=ctx.lease_epoch,
                     world_revision=rev,
                     execution_mode=exec_mode,
+                    trace_id=ctx.intent.trace_id,
                 )
 
         for mw in reversed(entered):

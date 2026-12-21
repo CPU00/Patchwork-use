@@ -178,3 +178,17 @@ flowchart TB
    - Replaces stubbed skill step execution with real capability/gateway dispatch and reports an explicit 4-state `execution_mode` (`simulated`, `executed`, `verified`, `blocked`) on outcomes, failing closed with `CAPABILITY_UNAVAILABLE` so coding agents can scaffold missing SPI bindings safely.
 4. **Centered `Δz` State-Transition Vector Memory (`live/embedding_memory.py`)**:
    - `GeminiEmbedding2Memory` subtracts the running corpus mean and indexes state-transition deltas (`Δz = z_t - z_{t-1}`) alongside raw clip vectors, reducing embedding anisotropy and improving stuck-loop vs. real progress separation.
+
+### `v0.1.6` Fail-Closed Target Identity, Physical DPI Binding, Promotion Telemetry & Read-Only StateSource
+
+`v0.1.6` hardens desktop GUI safety, spatial grounding fidelity, skill promotion observability, and loopback state polling:
+
+1. **Fail-Closed Target Identity & Upgraded Step 5 Freshness (`core/policy.py`, `core/gateway.py`, `runtime/middleware.py`)**:
+   - `SecurityPolicyEngine` enforces `RESTRICTED_EXECUTABLE_STEMS` (`cmd`, `pwsh`, `powershell`, `bash`, `sh`, `wsl`, `python`, `pythonw`, `credentialuibroker`, `consent`, `regedit`, `mmc`, `taskmgr`, etc.) and `SENSITIVE_IDENTITY_MARKERS` (`ERR_POLICY_RESTRICTED_TARGET`), blocking GUI actuation (`computer.*`, `desktop.*`, `input.*`) against restricted targets unless backed by explicit elevated authorization (`allow_restricted_targets` or a bound single-use HMAC `approval_token`).
+   - `ActionGateway` Step 5 (`validate_window_and_coord_freshness`, shared with `LeaseAndFreshnessMiddleware`) validates `expected_pid`, `expected_hwnd`, monotonic `observation_epoch`, and fails closed when `metadata_complete is False`. Every `ActionIntent` and `GatewayDecision` propagates `trace_id` (minted if absent, preserved if passed).
+2. **Physical DPI Coordinate Binding (`core/coords.py`)**:
+   - `CoordinateSpace` (`png_width`, `png_height`, `source_rect`, `window_dpi`) pairs with `PhysicalDpiScope` (`PerMonitorV2` thread guard on Windows with safe non-Windows fallback) and `validate_coordinate_space_match` / `reject_coordinate_mismatch` (`ERR_COORDINATE_SPACE_MISMATCH`) to prevent silent DPI or window-geometry drift.
+3. **Escape-Hatch Promotion Telemetry (`core/distiller.py`, `core/gateway.py`, `runtime/facade.py`)**:
+   - `EscapeHatchPromotionTracker` maintains a bounded LRU cache (`max_tracked=256`) keyed by normalized intent SHA-256 fingerprints (`compute_intent_fingerprint`) over repeated raw `cli.run` / `computer.*` escape hatches and `CAPABILITY_UNAVAILABLE` fallback sequences, attaching advisory `skill_promotion_hint` metadata once `count >= promotion_threshold` (`3` by default).
+4. **Read-Only Loopback `StateSource` (`core/state_source.py`, `adapters/http_rpc_adapter.py`)**:
+   - `LoopbackStateSource` enforces `http://` loopback-only hosts (`127.0.0.1`, `localhost`, `::1`; redirects disabled), `If-None-Match` ETag caching (`304 Not Modified`), monotonic RFC 6901 `tick_pointer` checks, `application/json` validation, and streaming `max_response_bytes` caps.

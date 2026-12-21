@@ -8,15 +8,15 @@ Bridges any localhost automation daemon exposing standard JSON-RPC methods
 from __future__ import annotations
 
 import base64
-from dataclasses import dataclass
 import io
 import json
-from pathlib import Path
+import logging
 import time
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 from urllib import error as url_error
 from urllib import request as url_request
-from urllib.parse import urlsplit
 
 from PIL import Image
 
@@ -29,14 +29,22 @@ from ..core.protocol import (
     FramePacket,
     SomBox,
 )
+from ..core.state_source import (
+    DEFAULT_MAX_RESPONSE_BYTES,
+    LoopbackStateSource,
+    StateObservation,
+    StateReadResult,
+    StateSourceError,
+    validate_loopback_state_url,
+)
 from ..telemetry.base import stream_tail_lines
 from .base import SkillAdapter
 
+_LOGGER = logging.getLogger(__name__)
+
 
 def _assert_loopback_url(url: str) -> None:
-    parts = urlsplit(url)
-    if parts.scheme != "http" or parts.hostname not in ("127.0.0.1", "localhost"):
-        raise ValueError(f"Refusing non-loopback HTTP RPC URL: {url!r}")
+    validate_loopback_state_url(url)
 
 
 @dataclass(slots=True)
@@ -49,6 +57,9 @@ class HttpRpcConfig:
     bearer_token: str = ""
     timeout_s: float = 8.0
     log_file: Path | None = None
+    state_url: str = ""
+    tick_pointer: str = "/tickId"
+    max_state_bytes: int = DEFAULT_MAX_RESPONSE_BYTES
 
 
 class HttpRpcAdapter(SkillAdapter):
@@ -56,7 +67,12 @@ class HttpRpcAdapter(SkillAdapter):
 
     name = "http_rpc"
 
-    def __init__(self, cfg: HttpRpcConfig | None = None) -> None:
+    def __init__(
+        self,
+        cfg: HttpRpcConfig | None = None,
+        *,
+        state_source: LoopbackStateSource | None = None,
+    ) -> None:
         self.cfg = cfg if cfg is not None else HttpRpcConfig()
         self.name = f"http_rpc:{self.cfg.backend}"
         self._state: AdapterState = "IDLE"
@@ -68,6 +84,18 @@ class HttpRpcAdapter(SkillAdapter):
         self._dry_run: bool = True
         self._req_seq: int = 0
         self._remote_pid: int | None = None
+        if state_source is not None:
+            self._state_source: LoopbackStateSource | None = state_source
+        elif self.cfg.state_url.strip():
+            self._state_source = LoopbackStateSource(
+                self.cfg.state_url,
+                source_id=self.name,
+                tick_pointer=self.cfg.tick_pointer,
+                max_response_bytes=self.cfg.max_state_bytes,
+                timeout_s=self.cfg.timeout_s,
+            )
+        else:
+            self._state_source = None
 
     def _rpc(self, method: str, params: dict[str, Any] | None = None) -> Any:
         _assert_loopback_url(self.cfg.endpoint_url)
@@ -103,7 +131,14 @@ class HttpRpcAdapter(SkillAdapter):
                     "dry_run": False,
                     "health": health,
                 }
-            except Exception as exc:
+            except (
+                StateSourceError,
+                url_error.URLError,
+                json.JSONDecodeError,
+                OSError,
+                RuntimeError,
+                ValueError,
+            ) as exc:
                 self._state = "ERROR"
                 return {"ok": False, "adapter": self.name, "reason": str(exc)}
         return {
@@ -172,7 +207,10 @@ class HttpRpcAdapter(SkillAdapter):
         timeout_s: float = 90.0,
         exit_nodes: list[str] | None = None,
     ) -> dict[str, Any]:
-        return self.run_skill("default_routine", {"timeout_s": timeout_s, "exit_nodes": list(exit_nodes or [])})
+        return self.run_skill(
+            "default_routine",
+            {"timeout_s": timeout_s, "exit_nodes": list(exit_nodes or [])},
+        )
 
     def grab_frame_som(self) -> FramePacket | None:
         ts_ms = int(time.time() * 1000)
@@ -226,7 +264,14 @@ class HttpRpcAdapter(SkillAdapter):
             res = self._rpc("send_input", {"kind": action.kind, "params": dict(action.params)})
             ok = bool(res.get("ok", True)) if isinstance(res, dict) else True
             return ActionResult(ok=ok, kind=action.kind, detail={"raw": res}, dry_run=False)
-        except Exception as exc:
+        except (
+            StateSourceError,
+            url_error.URLError,
+            json.JSONDecodeError,
+            OSError,
+            RuntimeError,
+            ValueError,
+        ) as exc:
             return ActionResult(ok=False, kind=action.kind, detail={"error": str(exc)}, dry_run=False)
 
     def poll_events(self) -> list[AdapterEvent]:
@@ -246,11 +291,38 @@ class HttpRpcAdapter(SkillAdapter):
                                     detail=dict(item.get("payload") or {}),
                                 )
                             )
-            except Exception:
-                pass
+            except (
+                StateSourceError,
+                url_error.URLError,
+                json.JSONDecodeError,
+                OSError,
+                RuntimeError,
+                ValueError,
+            ) as exc:
+                _LOGGER.debug("http_rpc poll_events failed: %s", exc)
         out = list(self._events)
         self._events.clear()
         return out
+
+    def poll_state(self) -> StateReadResult | None:
+        """Read the optional read-only loopback ``StateSource`` configured on this adapter."""
+        if self._dry_run:
+            return StateReadResult(
+                status="changed",
+                modified=True,
+                source_id=self.name,
+                etag=None,
+                observation=StateObservation(
+                    source_id=self.name,
+                    tick=0,
+                    schema_version="",
+                    etag=None,
+                    state={"dry_run": True, "target": self.cfg.target},
+                ),
+            )
+        if self._state_source is None:
+            return None
+        return self._state_source.poll()
 
     def get_status(self) -> AdapterStatus:
         return AdapterStatus(

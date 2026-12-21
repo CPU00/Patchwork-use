@@ -2,7 +2,7 @@
 
 > **A composable execution runtime between AI agents and real-world applications — Bring your own agents, models, and actuators.**
 
-[![Version: 0.1.5](https://img.shields.io/badge/version-0.1.5-informational.svg)](CHANGELOG.md)
+[![Version: 0.1.6](https://img.shields.io/badge/version-0.1.6-informational.svg)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776AB.svg)](https://www.python.org/)
 
@@ -160,7 +160,21 @@ patchwork-use check-api --tier free
 
 ---
 
-## `v0.1.5` Runtime, Kernel & Domain-Pack Highlights
+## `v0.1.6` P0–P1 CUA Hardening, DPI Binding, Promotion Telemetry & `v0.1.5` Kernel Highlights
+
+Building on the `v0.1.5` zero-dependency kernel and domain packs, **`v0.1.6`** adds `dcc-cua` and `dcc-mcp-core` security and observability hardening (`99` dedicated tests in `tests/test_p0_p1_cua_hardening.py`; full offline suite: `433 passed, 3 ffmpeg-skipped` in `tests/` and `54 passed` across `packs/pack_game` + `packs/pack_game_sts2`):
+
+- **Fail-Closed Target Identity, Step 5 PID/Epoch Fence & `trace_id` (`core/policy.py`, `core/gateway.py`)**:
+  - Added `RESTRICTED_EXECUTABLE_STEMS` (`cmd`, `pwsh`, `powershell`, `bash`, `sh`, `wsl`, `python`, `pythonw`, `credentialuibroker`, `consent`, `regedit`, `mmc`, `taskmgr`, etc.) and `SENSITIVE_IDENTITY_MARKERS` (`ERR_POLICY_RESTRICTED_TARGET`) blocking GUI actuation (`computer.*`, `desktop.*`, `input.*`) against restricted targets without explicit elevated authorization (`allow_restricted_targets` or a bound single-use HMAC `approval_token`).
+  - Upgraded `ActionGateway` Step 5 (`STALE_WINDOW`) to verify `expected_pid`, `expected_hwnd`, monotonic `observation_epoch`, and `metadata_complete is False` fail-closed guards; propagated `trace_id` across `ActionIntent` and `GatewayDecision`.
+- **Physical DPI Coordinate Binding (`core/coords.py`)**:
+  - Added `CoordinateSpace` (`png_width`, `png_height`, `source_rect`, `window_dpi`), `PhysicalDpiScope` (`PerMonitorV2` scoped context), and `validate_coordinate_space_match` / `reject_coordinate_mismatch` (`ERR_COORDINATE_SPACE_MISMATCH`).
+- **Escape-Hatch Promotion Telemetry (`core/distiller.py`, `core/gateway.py`, `runtime/facade.py`)**:
+  - Added bounded LRU `EscapeHatchPromotionTracker` (`max_tracked=256`, `promotion_threshold=3`) keyed by normalized intent SHA-256 fingerprints, emitting advisory `skill_promotion_hint` metadata on repeated raw `cli.run`, `computer.*`, or `CAPABILITY_UNAVAILABLE` sequences.
+- **Read-Only Loopback `StateSource` (`core/state_source.py`, `adapters/http_rpc_adapter.py`)**:
+  - Added `LoopbackStateSource` enforcing loopback-only hosts (`127.0.0.1` / `localhost` / `::1`, no redirects), `If-None-Match` ETag caching (`304 Not Modified`), monotonic `tick_pointer` checks, and `max_response_bytes` limits.
+
+### `v0.1.5` Runtime, Kernel & Domain-Pack Foundations
 
 Building on the hardened `v0.1.4` middle layer and Layer-5 Actuation Fabric ([RFC-001](docs/RFC-001-ACTUATION-FABRIC.md)), **`v0.1.5`** separates a zero-dependency kernel from domain packs, upgrades Layer 1/3 batch primitives, and hardens minimal integration (`Upper AI Agents ↔ Patchwork-Use ↔ Domain Packs & Actuators`):
 
@@ -308,20 +322,21 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full 4-state Arbitrator
 
 Patchwork-Use is designed for safe, auditable automation by default:
 
-- **`SecurityPolicyEngine` & Server-Enforced Intent Factory (Gate 0, Code-Enforced)**: Enforces `OS-Harm`-grounded rules inside `ActionGateway`, `CliCapabilityAdapter`, and `core/intent_factory.py` before any side effect runs — server-assigned trust ceilings (MCP/task callers cannot self-declare `system` and downgrade automatically on `context_texts`), capability-derived minimum `side_effect` floors, single-use intent-bound HMAC-SHA256 approval tokens, NFKC/zero-width normalization for dangerous command & prompt-injection scanning, sensitive credential/system path denylists, and `allowed_write_roots` write jails (`patchwork-use mcp` and `patchwork-use task` default to `<db_dir>/artifacts` or `PATCHWORK_HOME/artifacts`, expandable via `--write-root`). *OS sandbox note*: parameter-level path checks cannot inspect free-form text typed by live GUI actuation (`computer.type_text`) into native OS **Save As** dialogs, so run `--allow-live-input` desktop sessions inside an OS-level sandbox (dedicated non-privileged user, Windows Sandbox, container, or isolated VDD).
+- **`SecurityPolicyEngine` & Server-Enforced Intent Factory (Gate 0, Code-Enforced)**: Enforces `OS-Harm`-grounded rules inside `ActionGateway`, `CliCapabilityAdapter`, and `core/intent_factory.py` before any side effect runs — server-assigned trust ceilings (MCP/task callers cannot self-declare `system` and downgrade automatically on `context_texts`), capability-derived minimum `side_effect` floors, `RESTRICTED_EXECUTABLE_STEMS` / `SENSITIVE_IDENTITY_MARKERS` fail-closed GUI target identity checks (`ERR_POLICY_RESTRICTED_TARGET`), single-use intent-bound HMAC-SHA256 approval tokens, NFKC/zero-width normalization for dangerous command & prompt-injection scanning, sensitive credential/system path denylists, and `allowed_write_roots` write jails (`patchwork-use mcp` and `patchwork-use task` default to `<db_dir>/artifacts` or `PATCHWORK_HOME/artifacts`, expandable via `--write-root`). *OS sandbox note*: parameter-level path checks cannot inspect free-form text typed by live GUI actuation (`computer.type_text`) into native OS **Save As** dialogs, so run `--allow-live-input` desktop sessions inside an OS-level sandbox (dedicated non-privileged user, Windows Sandbox, container, or isolated VDD).
 - **`PerceptionConflictGuard`**: Detects UIA/DOM vs. live pixel/OCR conflicts (e.g., stale accessibility trees masked by visual modals) and blocks blind actuation until visual re-grounding resolves the discrepancy.
 - **`dry_run_input=True` / `dry_run=True` by Default**: All keyboard/mouse actuation and built-in `write_artifact` steps are simulated with zero OS or filesystem side effects unless you explicitly opt in to live execution (`--allow-live-input` / `dry_run=False`). Caller-supplied `allow_in_dry_run` parameters are ignored; dry-run artifact writes happen only when explicitly configured server-side via `dry_run_artifacts_root`.
 - **`InputMutex` & `CrossProcessLeaseStore`**: In-process `InputMutex` and SQLite WAL cross-process multi-resource leases (`desktop_input` mandatory for all non-observation OS input regardless of declared `side_effect`) prevent cursor fights across concurrent clients, while `GLOBAL_ESTOP_KEY` (`__global__`) enforces system-wide emergency stops.
 - **`KillSwitchMonitor` & `KillSwitchPoller`**: Live CLI/MCP sessions (`--allow-live-input`) run `KillSwitchPoller`, polling Win32 `GetAsyncKeyState(0x1B)` (**`Esc×2`** within 600 ms), the `STOP` sentinel (`PATCHWORK_HOME/STOP`), and `GetCursorPos` mouse delta (`> 80 px`) when `execution_mode="human_present"` (in default `execution_mode="unattended_vdd"`, physical mouse deltas are intentionally ignored so virtual-display resets do not false-trip, while `Esc×2` and `STOP` remain active; non-Windows/headless hosts poll `STOP` and accept host-fed events). Triggering transitions control to `MODE_HUMAN` and triggers cross-process human takeover.
 - **`CostGuard` & Paid Fallback Gating**: `ActionGateway` enforces `CostGuard.check_budget()` (`BUDGET_EXCEEDED`) when `cost_guard` is attached, and tracked cloud callers enforce **`$2.00/session`** and **`$10.00/day`** caps (configurable). Free→Paid fallback triggers strictly on HTTP `429` / quota / transient / free-tier-unavailable errors (`is_quota_or_transient_error`).
-- **Read-Only Telemetry (`?mode=ro`)**: Database observers such as `ReadOnlySqliteObserver` open target SQLite databases strictly in read-only URI mode (`file:...?mode=ro`), guaranteeing zero mutation of application state.
+- **Read-Only Telemetry (`?mode=ro` & Loopback `StateSource`)**: Database observers such as `ReadOnlySqliteObserver` open target SQLite databases strictly in read-only URI mode (`file:...?mode=ro`), and `LoopbackStateSource` enforces loopback-only (`127.0.0.1`/`localhost`/`::1`), redirect-disabled HTTP `GET` polling with ETag `304`, monotonic `tick_pointer`, and `max_response_bytes` caps.
 
 ---
 
 ## Documentation
 
 - [**Documentation Map (`docs/README.md`)**](docs/README.md) — Compact topic index across integration guides, domain packs, architecture specs, and empirical studies.
-- [**Changelog (`CHANGELOG.md`)**](CHANGELOG.md) — Release history for `v0.1.0` through `v0.1.5`.
+- [**Changelog (`CHANGELOG.md`)**](CHANGELOG.md) — Release history for `v0.1.0` through `v0.1.6`.
+- [**Roadmap (`ROADMAP.md`)**](ROADMAP.md) — Shipped milestones (`v0.1.0`–`v0.1.6`), observed test metrics, and upcoming `v0.2.0` work.
 - [**Minimal Integration Guide (`INTEGRATION.md`)**](docs/INTEGRATION.md) & [**Component Overhead Probe (`INTEGRATION-PROBE.md`)**](docs/INTEGRATION-PROBE.md) — Entry-point selection, `side_effect="read_only"` vs. `WRITE_OUTCOME_UNKNOWN` semantics, `patchwork-use doctor --json`, and import/call microbenchmarks (`5.96 ms` import, `2.5 µs` router dispatch).
 - [**Service Provider Interface Guide (`SPI.md`)**](docs/SPI.md) — Authoritative downstream integrator guide for the 3-layer composable ecosystem, `@capability` + `.verify` + `.reconcile`, `PluginManifest` (`patchwork.plugin.json`), 6-check `run_adapter_conformance`, multi-resource `ActionIntent.resources` leases, 4-state `execution_mode`, and the `CAPABILITY_UNAVAILABLE` coding-agent extension loop.
 - [**Architecture & Boundaries (`ARCHITECTURE.md`)**](docs/ARCHITECTURE.md) & [**Optional Gemini Pipeline (`REFERENCE-GEMINI-PIPELINE.md`)**](docs/REFERENCE-GEMINI-PIPELINE.md) — Execution paths, host vs. runtime boundaries, Hourglass `ActionGateway` narrow waist, 5-layer Gemini pipeline, 4-state Arbitrator FSM, `gemini-4-live` WebSocket notes, and `patchwork.incident_bundle/v2`.

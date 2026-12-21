@@ -6,6 +6,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [0.1.6] — 2026-12-21
+
+**Fail-Closed Target Identity (`dcc-cua`), Physical DPI Coordinate Binding, Monotonic Evidence Epochs, `trace_id` Propagation, Escape-Hatch Promotion Telemetry (`dcc-mcp-core`) & Read-Only Loopback `StateSource`**
+
+### Added
+- **Physical DPI Coordinate Binding (`core/coords.py`, `core/__init__.py`)**:
+  - Added `CoordinateSpace` (`png_width`, `png_height`, `source_rect`, `window_dpi`, optional `capture_generation`/`hwnd`), `PhysicalDpiScope` (Win32 `PerMonitorV2` thread-DPI guard with safe non-Windows fallback), `get_window_dpi`, `CoordinateMismatchError` (`ERR_COORDINATE_SPACE_MISMATCH`), `validate_coordinate_space_match`, and `reject_coordinate_mismatch` while keeping all existing 6-space `CoordTransform` helpers 100% backward-compatible.
+- **Escape-Hatch Promotion Telemetry (`core/distiller.py`, `core/gateway.py`, `runtime/facade.py`)**:
+  - Added bounded LRU `EscapeHatchPromotionTracker` (`max_tracked=256`, `promotion_threshold=3`) keyed by volatile-field-stripped normalized intent SHA-256 fingerprints (`compute_intent_fingerprint`, `normalize_intent_for_fingerprint`).
+  - Wired telemetry into `ActionGateway` and `execute_catalog_skill` to emit advisory `SkillPromotionHint` / `skill_promotion_hint` metadata once `count >= promotion_threshold` across repeated raw `cli.run` / `terminal.run`, `computer.*` / `desktop.*` / `input.*` escape hatches, or `CAPABILITY_UNAVAILABLE` fallback sequences.
+- **Read-Only Loopback `StateSource` Contract (`core/state_source.py`, `core/__init__.py`, `adapters/http_rpc_adapter.py`)**:
+  - Added `LoopbackStateSource` and `StateSourceConfig` enforcing loopback-only `http://` hosts (`127.0.0.1`, `localhost`, `::1`; redirects disabled), `If-None-Match` ETag caching (`304 Not Modified`), strict monotonic unsigned-integer RFC 6901 `tick_pointer` validation, `application/json` content-type & optional `expected_schema_version` verification, and streaming `max_response_bytes` caps.
+  - Added optional `state_url` / `poll_state()` integration on `HttpRpcAdapter` (`HttpRpcConfig`).
+- **Roadmap & Verification (`ROADMAP.md`, `tests/test_p0_p1_cua_hardening.py`)**:
+  - Added `ROADMAP.md` and `tests/test_p0_p1_cua_hardening.py` (`99` offline & loopback HTTP test cases; full suite: `433 passed, 3 ffmpeg-skipped` in `tests/` and `54 passed` across `packs/pack_game` + `packs/pack_game_sts2`, `487 passed, 3 skipped` combined).
+
+### Security & Hardening
+- **Fail-Closed Target Identity Guard (`core/policy.py`, `core/intent_factory.py`)**:
+  - Added `RESTRICTED_EXECUTABLE_STEMS` (`cmd`, `pwsh`, `powershell`, `bash`, `sh`, `wsl`, `python`, `pythonw`, `credentialuibroker`, `consent`, `regedit`, `mmc`, `taskmgr`, etc.) and `SENSITIVE_IDENTITY_MARKERS` (`ERR_POLICY_RESTRICTED_TARGET`) blocking GUI actuation (`computer.*`, `desktop.*`, `input.*`) against terminals, interpreters, system tools, and credential/UAC prompts unless backed by explicit elevated authorization (`PolicyRuleConfig.allow_restricted_targets`, trusted-source `allow_restricted_targets`, or a bound single-use HMAC `approval_token`; external `build_authorized_intent` callers cannot spoof `allow_restricted_targets`).
+- **Upgraded Step 5 `STALE_WINDOW`, Monotonic `observation_epoch` & `trace_id` Propagation (`core/gateway.py`, `runtime/middleware.py`)**:
+  - Upgraded `ActionGateway` Step 5 and `LeaseAndFreshnessMiddleware` (`validate_window_and_coord_freshness`) to verify `expected_pid`, `expected_hwnd`, monotonic `observation_epoch` (preventing ABA window-focus reuse), `CoordinateSpace` alignment (`ERR_COORDINATE_SPACE_MISMATCH`), and fail closed when `metadata_complete is False` on `WorldState` or `ActionIntent`.
+  - Propagated `trace_id` across `ActionIntent`, `GatewayDecision`, `MiddlewarePipeline`, and `WorldStateStore` audit events (minted automatically if absent, preserved verbatim if supplied).
+
+---
+
 ## [0.1.5] — 2026-12-20
 
 **Zero-Dependency Stdlib Kernel, DomainPack SPI & Game Packs, ChannelRouter Write-Safety, MCP v2 / Code Mode / Preflight Doctor, Upgraded Layer 1 & Layer 3 Primitives, 1,270-Asset Full-Corpus Triage & Offline-Video Negative Control**

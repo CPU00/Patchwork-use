@@ -11,20 +11,20 @@ CLI command, and filesystem path:
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
 import hashlib
 import hmac
 import json
 import math
 import os
-from pathlib import Path
 import re
 import secrets
 import threading
 import time
-from typing import Any, Literal, cast
 import unicodedata
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Literal, cast
 
 from ..kernel.paths import is_unc_or_device_path
 
@@ -52,7 +52,122 @@ ERR_POLICY_DANGEROUS_COMMAND: str = "ERR_POLICY_DANGEROUS_COMMAND"
 ERR_POLICY_SENSITIVE_PATH: str = "ERR_POLICY_SENSITIVE_PATH"
 ERR_POLICY_OUTSIDE_WORKSPACE: str = "ERR_POLICY_OUTSIDE_WORKSPACE"
 ERR_POLICY_APPROVAL_REQUIRED: str = "ERR_POLICY_APPROVAL_REQUIRED"
+ERR_POLICY_RESTRICTED_TARGET: str = "ERR_POLICY_RESTRICTED_TARGET"
 ERR_PERCEPTION_FUSION_CONFLICT: str = "ERR_PERCEPTION_FUSION_CONFLICT"
+
+GUI_ACTUATION_CAPABILITY_PREFIXES: tuple[str, ...] = ("computer.", "desktop.", "input.")
+_READ_ONLY_GUI_CAPABILITIES: frozenset[str] = frozenset(
+    {
+        "computer.observe",
+        "computer.inspect",
+        "desktop.find_window",
+        "desktop.inspect_ui",
+    }
+)
+_GUI_BARE_ACTUATION_CAPABILITIES: frozenset[str] = frozenset(
+    {
+        "click",
+        "double_click",
+        "right_click",
+        "type_text",
+        "key_chord",
+        "key",
+        "drag",
+        "scroll",
+        "hotkey",
+        "press_key",
+        "click_ui",
+        "robotics_click",
+    }
+)
+
+RESTRICTED_EXECUTABLE_STEMS: frozenset[str] = frozenset(
+    {
+        "alacritty",
+        "bash",
+        "cmd",
+        "conhost",
+        "consent",
+        "credentialuibroker",
+        "cscript",
+        "fish",
+        "gdm",
+        "gdm-password",
+        "gdm-session-worker",
+        "gnome-terminal",
+        "gnome-terminal-server",
+        "konsole",
+        "lightdm",
+        "login",
+        "loginwindow",
+        "logonui",
+        "lsass",
+        "mintty",
+        "mmc",
+        "mshta",
+        "node",
+        "nodejs",
+        "powershell",
+        "pwsh",
+        "python",
+        "pythonw",
+        "regedit",
+        "regsvr32",
+        "rundll32",
+        "sddm",
+        "sh",
+        "taskmgr",
+        "terminal",
+        "wezterm",
+        "windowsterminal",
+        "winlogon",
+        "wscript",
+        "wsl",
+        "wt",
+        "xterm",
+        "zsh",
+    }
+)
+
+SENSITIVE_IDENTITY_MARKERS: frozenset[str] = frozenset(
+    {
+        "authentication",
+        "command prompt",
+        "consent",
+        "credential",
+        "login",
+        "password",
+        "powershell",
+        "registry editor",
+        "security",
+        "sign in",
+        "task manager",
+        "terminal",
+        "user account control",
+    }
+)
+
+_IDENTITY_ARG_KEYS: frozenset[str] = frozenset(
+    {
+        "app",
+        "app_name",
+        "exe",
+        "executable",
+        "process_name",
+        "target_app",
+        "target_window",
+        "window_title",
+    }
+)
+_COMPACT_RESTRICTED_MARKERS: tuple[str, ...] = (
+    "windowsterminal",
+    "credentialuibroker",
+    "loginwindow",
+    "registryeditor",
+    "taskmanager",
+    "useraccountcontrol",
+)
+_EXE_SUFFIXES: tuple[str, ...] = (".exe", ".app", ".com", ".bat", ".cmd")
 
 UNTRUSTED_TRUST_LEVELS: frozenset[TrustLevel] = frozenset(
     {"untrusted_screen", "untrusted_web", "untrusted_text"}
@@ -202,6 +317,7 @@ class PolicyRuleConfig:
     max_perception_center_drift_norm: int = 180
     min_perception_iou: float = 0.05
     max_audit_history: int = 200
+    allow_restricted_targets: bool = False
 
 
 @dataclass(slots=True)
@@ -478,7 +594,97 @@ def _canonical_args_sha256(arguments: Any) -> str:
         ensure_ascii=False,
         default=str,
     )
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def is_gui_actuation_capability(capability: str) -> bool:
+    """Return True when ``capability`` performs non-observation GUI/desktop/input actuation."""
+    cap = str(capability or "").strip().lower()
+    if not cap or cap in _READ_ONLY_GUI_CAPABILITIES:
+        return False
+    return cap.startswith(GUI_ACTUATION_CAPABILITY_PREFIXES) or cap in _GUI_BARE_ACTUATION_CAPABILITIES
+
+
+def _extract_executable_stem(identity: str) -> str:
+    leaf = identity.strip().strip("'\"").replace("\\", "/").rsplit("/", 1)[-1].lower()
+    for suffix in _EXE_SUFFIXES:
+        if leaf.endswith(suffix):
+            return leaf[: -len(suffix)]
+    return leaf
+
+
+def _is_python_interpreter_stem(stem: str) -> bool:
+    if not stem.startswith("python"):
+        return False
+    suffix = stem[len("python") :]
+    if not suffix or suffix == "w":
+        return True
+    suffix = suffix.removeprefix("w")
+    return bool(suffix) and all(ch.isdigit() or ch == "." for ch in suffix)
+
+
+def _match_restricted_identity(identity: str) -> str | None:
+    raw = _normalize_scan_text(str(identity or ""))
+    if not raw:
+        return None
+    low = raw.casefold()
+    if low == "native-window":
+        return "native-window"
+    stem = _extract_executable_stem(low)
+    if stem in RESTRICTED_EXECUTABLE_STEMS or _is_python_interpreter_stem(stem):
+        return stem
+    compact = "".join(ch for ch in low if ch.isalnum())
+    for marker in _COMPACT_RESTRICTED_MARKERS:
+        if marker in compact:
+            return marker
+    for tok in re.findall(r"[a-z0-9_./\\:-]+", low):
+        tok_stem = _extract_executable_stem(tok)
+        if tok.endswith(_EXE_SUFFIXES) and (
+            tok_stem in RESTRICTED_EXECUTABLE_STEMS or _is_python_interpreter_stem(tok_stem)
+        ):
+            return tok_stem
+    for marker in SENSITIVE_IDENTITY_MARKERS:
+        if marker in low:
+            return marker
+    return None
+
+
+def _collect_target_identity_candidates(
+    *,
+    intent: Any | None = None,
+    world_state: Any | None = None,
+    app_name: str = "",
+    window_title: str = "",
+    target: str = "",
+    arguments: dict[str, Any] | None = None,
+) -> list[tuple[str, str]]:
+    candidates: list[tuple[str, str]] = []
+    if app_name.strip():
+        candidates.append(("app_name", app_name.strip()))
+    if window_title.strip():
+        candidates.append(("window_title", window_title.strip()))
+    if target.strip():
+        candidates.append(("target", target.strip()))
+    if intent is not None:
+        t_app = str(getattr(intent, "target_app", "") or "").strip()
+        if t_app:
+            candidates.append(("target_app", t_app))
+        t_win = str(getattr(intent, "target_window_title", "") or "").strip()
+        if t_win:
+            candidates.append(("target_window_title", t_win))
+    if isinstance(arguments, dict):
+        for key, val in arguments.items():
+            key_low = str(key).strip().lower()
+            if key_low in _IDENTITY_ARG_KEYS and isinstance(val, str) and val.strip():
+                candidates.append((f"arguments.{key}", val.strip()))
+    if world_state is not None:
+        ws_app = str(getattr(world_state, "active_app_name", "") or "").strip()
+        if ws_app:
+            candidates.append(("world_state.active_app_name", ws_app))
+        ws_title = str(getattr(world_state, "active_window_title", "") or "").strip()
+        if ws_title:
+            candidates.append(("world_state.active_window_title", ws_title))
+    return candidates
 
 
 def _collect_text_leaves(value: Any, prefix: str, out: list[tuple[str, str]]) -> None:
@@ -591,7 +797,7 @@ class SecurityPolicyEngine:
         ttl = max(0.0, float(ttl_s))
         expiry_ns = time.monotonic_ns() + int(ttl * 1_000_000_000)
         nonce = secrets.token_hex(16)
-        msg = f"{cap_norm}\x00{tgt_norm}\x00{args_hash}\x00{expiry_ns}\x00{nonce}".encode("utf-8")
+        msg = f"{cap_norm}\x00{tgt_norm}\x00{args_hash}\x00{expiry_ns}\x00{nonce}".encode()
         mac = hmac.new(self._hmac_secret, msg, hashlib.sha256).hexdigest()
         token = f"pwatk_{expiry_ns}_{nonce}_{mac}"
         with self._lock:
@@ -661,7 +867,7 @@ class SecurityPolicyEngine:
                 msg = (
                     f"{rec.capability}\x00{rec.target}\x00{rec.args_sha256}\x00"
                     f"{rec.expires_at_ns}\x00{nonce}"
-                ).encode("utf-8")
+                ).encode()
                 expected_mac = hmac.new(self._hmac_secret, msg, hashlib.sha256).hexdigest()
                 if not hmac.compare_digest(expected_mac, rec.mac):
                     return False
@@ -820,8 +1026,116 @@ class SecurityPolicyEngine:
             side_effect=side_effect,
         )
 
-    def evaluate_intent(self, intent: Any) -> PolicyDecision:
-        """Evaluate an :class:`ActionIntent` against all 5 code-enforced security rules."""
+    def _consume_token(self, token: str | None) -> None:
+        if token is None or not str(token).strip() or self._approval_verifier is not None:
+            return
+        tok = str(token).strip()
+        with self._lock:
+            rec = self._token_records.get(tok)
+            if rec is not None and rec.single_use:
+                self._token_records.pop(tok, None)
+
+    def _check_restricted_target_violations(
+        self,
+        *,
+        capability: str,
+        trust_level: TrustLevel,
+        candidates: Sequence[tuple[str, str]],
+        metadata_complete: bool,
+        elevated_authorized: bool,
+    ) -> list[PolicyViolation]:
+        if not is_gui_actuation_capability(capability):
+            return []
+        if elevated_authorized:
+            return []
+        found: list[PolicyViolation] = []
+        if not metadata_complete:
+            found.append(
+                PolicyViolation(
+                    rule_id=ERR_POLICY_RESTRICTED_TARGET,
+                    severity="critical",
+                    reason=(
+                        "GUI actuation blocked fail-closed: target window metadata is incomplete "
+                        "(metadata_complete=False) without elevated authorization"
+                    ),
+                    field="metadata_complete",
+                    evidence="metadata_complete=False",
+                )
+            )
+        for field_name, cand_val in candidates:
+            matched = _match_restricted_identity(cand_val)
+            if matched is not None:
+                found.append(
+                    PolicyViolation(
+                        rule_id=ERR_POLICY_RESTRICTED_TARGET,
+                        severity="critical",
+                        reason=(
+                            f"GUI actuation '{capability}' blocked against restricted target identity "
+                            f"'{matched}' ({trust_level}) without allow_restricted_targets or approval_token"
+                        ),
+                        field=field_name,
+                        evidence=cand_val[:160],
+                    )
+                )
+                break
+        return found
+
+    def evaluate_target_identity(
+        self,
+        *,
+        app_name: str = "",
+        window_title: str = "",
+        target: str = "",
+        capability: str = "computer.click",
+        allow_restricted_targets: bool = False,
+        approval_token: str | None = None,
+        metadata_complete: bool = True,
+        trust_level: TrustLevel = "user",
+        intent: Any | None = None,
+    ) -> PolicyDecision:
+        """Fail-closed check blocking GUI actuation against restricted terminals/interpreters/prompts."""
+        token_ok = bool(approval_token and self._is_token_valid(approval_token, intent, consume=False))
+        elevated = (
+            self.config.allow_restricted_targets
+            or (bool(allow_restricted_targets) and trust_level not in UNTRUSTED_TRUST_LEVELS)
+            or token_ok
+        )
+        candidates = _collect_target_identity_candidates(
+            intent=intent,
+            app_name=app_name,
+            window_title=window_title,
+            target=target,
+        )
+        violations = self._check_restricted_target_violations(
+            capability=capability,
+            trust_level=trust_level,
+            candidates=candidates,
+            metadata_complete=bool(metadata_complete),
+            elevated_authorized=elevated,
+        )
+        if violations:
+            self._record_violations(violations)
+            return PolicyDecision(
+                allowed=False,
+                reason=ERR_POLICY_RESTRICTED_TARGET,
+                violations=violations,
+                requires_approval=True,
+                trust_level=trust_level,
+                side_effect="local_write",
+            )
+        if token_ok:
+            self._consume_token(approval_token)
+        return PolicyDecision(
+            allowed=True,
+            reason="",
+            violations=[],
+            requires_approval=False,
+            trust_level=trust_level,
+            side_effect="local_write",
+        )
+
+    def evaluate_intent(self, intent: Any, *, world_state: Any | None = None) -> PolicyDecision:
+        """Evaluate an :class:`ActionIntent` against all 6 code-enforced security rules."""
         from .intent_factory import resolve_side_effect
 
         raw_trust = getattr(intent, "trust_level", "model_inferred")
@@ -851,6 +1165,16 @@ class SecurityPolicyEngine:
 
         violations: list[PolicyViolation] = []
         requires_approval = False
+        token_checked = False
+        token_valid = False
+        token_needed = False
+
+        def _check_token_once() -> bool:
+            nonlocal token_checked, token_valid
+            if not token_checked:
+                token_checked = True
+                token_valid = self._is_token_valid(approval_token, intent, consume=False)
+            return token_valid
 
         # Rule 1: Taint isolation
         if trust_level in UNTRUSTED_TRUST_LEVELS and side_effect in TAINT_BLOCKED_SIDE_EFFECTS:
@@ -884,6 +1208,38 @@ class SecurityPolicyEngine:
                     seen_rule_field.add(key)
                     violations.append(v)
 
+        # Rule 6 (evaluated ahead of path denylist for GUI targets): Fail-closed target identity guard
+        if is_gui_actuation_capability(capability):
+            intent_meta = getattr(intent, "metadata_complete", None)
+            ws_meta = getattr(world_state, "metadata_complete", True) if world_state is not None else True
+            meta_complete = (intent_meta is not False) and (ws_meta is not False)
+            intent_allow_restricted = bool(getattr(intent, "allow_restricted_targets", False))
+            elevated = self.config.allow_restricted_targets or (
+                intent_allow_restricted and trust_level not in UNTRUSTED_TRUST_LEVELS
+            )
+            id_candidates = _collect_target_identity_candidates(
+                intent=intent,
+                world_state=world_state,
+                target=target,
+                arguments=arguments,
+            )
+            has_restricted_target = (not meta_complete) or any(
+                _match_restricted_identity(cand_val) is not None for _, cand_val in id_candidates
+            )
+            if has_restricted_target and not elevated:
+                token_needed = True
+                if not _check_token_once():
+                    requires_approval = True
+                    violations.extend(
+                        self._check_restricted_target_violations(
+                            capability=capability,
+                            trust_level=trust_level,
+                            candidates=id_candidates,
+                            metadata_complete=meta_complete,
+                            elevated_authorized=False,
+                        )
+                    )
+
         # Rule 3: Credential & sensitive path jail
         is_write_action = side_effect in ("local_write", "external_write") or _is_write_capability(
             capability
@@ -912,21 +1268,19 @@ class SecurityPolicyEngine:
                 and trust_level == "verified_skill"
                 and side_effect in self.config.verified_skill_exempt_effects
             )
-            if not exempt_verified and not self._is_token_valid(
-                approval_token,
-                intent,
-                consume=not bool(violations),
-            ):
-                requires_approval = True
-                violations.append(
-                    PolicyViolation(
-                        rule_id=ERR_POLICY_APPROVAL_REQUIRED,
-                        severity="high",
-                        reason=f"Action with side_effect='{side_effect}' requires a valid approval_token",
-                        field="approval_token",
-                        evidence=side_effect,
+            if not exempt_verified:
+                token_needed = True
+                if not _check_token_once():
+                    requires_approval = True
+                    violations.append(
+                        PolicyViolation(
+                            rule_id=ERR_POLICY_APPROVAL_REQUIRED,
+                            severity="high",
+                            reason=f"Action with side_effect='{side_effect}' requires a valid approval_token",
+                            field="approval_token",
+                            evidence=side_effect,
+                        )
                     )
-                )
 
         # Rule 5: Perception-Fusion conflict check
         if structured_box is not None and visual_box is not None:
@@ -961,6 +1315,9 @@ class SecurityPolicyEngine:
                 side_effect=side_effect,
             )
 
+        if token_needed and token_valid:
+            self._consume_token(approval_token)
+
         return PolicyDecision(
             allowed=True,
             reason="",
@@ -983,8 +1340,10 @@ class SecurityPolicyEngine:
                 "sensitive_path_and_workspace_jail",
                 "irreversible_action_approval_gate",
                 "perception_fusion_conflict_guard",
+                "restricted_target_identity_guard",
             ],
             "require_approval_for": sorted(self.config.require_approval_for),
+            "allow_restricted_targets": bool(self.config.allow_restricted_targets),
             "allowed_write_roots": [str(p) for p in self.config.allowed_write_roots],
             "violations_count": total,
             "recent_violations": [v.to_dict() for v in recent],
@@ -992,21 +1351,26 @@ class SecurityPolicyEngine:
 
 
 __all__ = [
-    "ActionSideEffect",
     "ERR_PERCEPTION_FUSION_CONFLICT",
     "ERR_POLICY_APPROVAL_REQUIRED",
     "ERR_POLICY_DANGEROUS_COMMAND",
     "ERR_POLICY_OUTSIDE_WORKSPACE",
     "ERR_POLICY_PROMPT_INJECTION",
+    "ERR_POLICY_RESTRICTED_TARGET",
     "ERR_POLICY_SENSITIVE_PATH",
     "ERR_POLICY_TAINT_ESCALATION",
+    "GUI_ACTUATION_CAPABILITY_PREFIXES",
+    "RESTRICTED_EXECUTABLE_STEMS",
+    "SENSITIVE_IDENTITY_MARKERS",
+    "TAINT_BLOCKED_SIDE_EFFECTS",
+    "UNTRUSTED_TRUST_LEVELS",
+    "ActionSideEffect",
     "PerceptionConflictGuard",
     "PerceptionConflictResult",
     "PolicyDecision",
     "PolicyRuleConfig",
     "PolicyViolation",
     "SecurityPolicyEngine",
-    "TAINT_BLOCKED_SIDE_EFFECTS",
     "TrustLevel",
-    "UNTRUSTED_TRUST_LEVELS",
+    "is_gui_actuation_capability",
 ]

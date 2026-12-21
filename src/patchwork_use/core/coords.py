@@ -12,8 +12,11 @@ Coordinate spaces:
 from __future__ import annotations
 
 import ctypes
-from dataclasses import dataclass, field
+import logging
+import math
 import sys
+from dataclasses import dataclass, field
+from typing import Any, Self
 
 import numpy as np
 from PIL import Image
@@ -23,10 +26,14 @@ SM_YVIRTUALSCREEN = 77
 SM_CXVIRTUALSCREEN = 78
 SM_CYVIRTUALSCREEN = 79
 DWMWA_EXTENDED_FRAME_BOUNDS = 9
+DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
+ERR_COORDINATE_SPACE_MISMATCH = "ERR_COORDINATE_SPACE_MISMATCH"
+
+_LOGGER = logging.getLogger(__name__)
 
 
-def _clamp_1000(val: float | int) -> int:
-    return max(0, min(1000, int(round(float(val)))))
+def _clamp_1000(val: float) -> int:
+    return max(0, min(1000, round(float(val))))
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,12 +86,12 @@ class Normalized1000:
         object.__setattr__(self, "y_norm", _clamp_1000(self.y_norm))
 
     @classmethod
-    def from_yx(cls, y_norm: float | int, x_norm: float | int) -> Normalized1000:
+    def from_yx(cls, y_norm: float, x_norm: float) -> Normalized1000:
         """Single-point ``[y, x] -> (x, y)`` converter with ``0..1000`` clamping."""
         return cls(x_norm=_clamp_1000(x_norm), y_norm=_clamp_1000(y_norm))
 
     @classmethod
-    def from_xy(cls, x_norm: float | int, y_norm: float | int) -> Normalized1000:
+    def from_xy(cls, x_norm: float, y_norm: float) -> Normalized1000:
         """Construct from ``(x, y)`` with ``0..1000`` clamping."""
         return cls(x_norm=_clamp_1000(x_norm), y_norm=_clamp_1000(y_norm))
 
@@ -108,6 +115,293 @@ class VirtualDesktopBounds:
     height: int
 
 
+class CoordinateMismatchError(ValueError):
+    """Raised when observed/target PNG dimensions, source_rect, DPI, or bounds mismatch."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        reason: str = ERR_COORDINATE_SPACE_MISMATCH,
+        expected: Any = None,
+        actual: Any = None,
+    ) -> None:
+        super().__init__(message)
+        self.reason: str = reason
+        self.expected: Any = expected
+        self.actual: Any = actual
+
+
+@dataclass(frozen=True, slots=True)
+class CoordinateSpace:
+    """Physical DPI-bound coordinate contract binding captured PNG pixels to ``source_rect``."""
+
+    png_width: int
+    png_height: int
+    source_rect: tuple[int, int, int, int]
+    window_dpi: int = 96
+    capture_generation: int | None = None
+    hwnd: int = 0
+
+    def __post_init__(self) -> None:
+        pw = int(self.png_width)
+        ph = int(self.png_height)
+        if pw <= 0 or ph <= 0:
+            raise ValueError(f"CoordinateSpace png dimensions must be positive, got ({pw}, {ph})")
+        rect = tuple(int(v) for v in self.source_rect)
+        if len(rect) != 4 or rect[2] <= 0 or rect[3] <= 0:
+            raise ValueError(
+                f"CoordinateSpace source_rect must be (left, top, width>0, height>0), got {self.source_rect!r}"
+            )
+        dpi = int(self.window_dpi)
+        if dpi <= 0:
+            raise ValueError(f"CoordinateSpace window_dpi must be positive, got {dpi}")
+        object.__setattr__(self, "png_width", pw)
+        object.__setattr__(self, "png_height", ph)
+        object.__setattr__(self, "source_rect", rect)
+        object.__setattr__(self, "window_dpi", dpi)
+        object.__setattr__(self, "hwnd", int(self.hwnd))
+
+    @property
+    def source_left(self) -> int:
+        return self.source_rect[0]
+
+    @property
+    def source_top(self) -> int:
+        return self.source_rect[1]
+
+    @property
+    def source_width(self) -> int:
+        return self.source_rect[2]
+
+    @property
+    def source_height(self) -> int:
+        return self.source_rect[3]
+
+    @property
+    def dpi_scale(self) -> float:
+        return float(self.window_dpi) / 96.0
+
+    @property
+    def is_scaled(self) -> bool:
+        return (self.png_width, self.png_height) != (self.source_width, self.source_height)
+
+    def image_point_to_screen(self, x_px: float, y_px: float) -> VirtualDesktopPx:
+        """Map PNG pixel coordinates inside ``[0, png_width) x [0, png_height)`` to physical screen px."""
+        if not (math.isfinite(x_px) and math.isfinite(y_px)):
+            raise CoordinateMismatchError(
+                f"Non-finite image coordinates ({x_px!r}, {y_px!r})",
+                reason=f"{ERR_COORDINATE_SPACE_MISMATCH}:NON_FINITE",
+            )
+        if x_px < 0 or x_px >= self.png_width or y_px < 0 or y_px >= self.png_height:
+            raise CoordinateMismatchError(
+                f"Image coordinates ({x_px}, {y_px}) out of bounds for {self.png_width}x{self.png_height}",
+                reason=f"{ERR_COORDINATE_SPACE_MISMATCH}:OUT_OF_BOUNDS",
+                expected=(self.png_width, self.png_height),
+                actual=(x_px, y_px),
+            )
+        sx = self.source_left + round((float(x_px) / float(self.png_width)) * float(self.source_width))
+        sy = self.source_top + round((float(y_px) / float(self.png_height)) * float(self.source_height))
+        return VirtualDesktopPx(x=sx, y=sy)
+
+    def screen_point_to_image(self, screen_x: float, screen_y: float) -> tuple[float, float]:
+        """Map physical screen pixel coordinates back to PNG pixel coordinates."""
+        if not (math.isfinite(screen_x) and math.isfinite(screen_y)):
+            raise CoordinateMismatchError(
+                f"Non-finite screen coordinates ({screen_x!r}, {screen_y!r})",
+                reason=f"{ERR_COORDINATE_SPACE_MISMATCH}:NON_FINITE",
+            )
+        ix = ((float(screen_x) - float(self.source_left)) * float(self.png_width)) / float(self.source_width)
+        iy = ((float(screen_y) - float(self.source_top)) * float(self.png_height)) / float(self.source_height)
+        return (ix, iy)
+
+    def matches(
+        self,
+        other: CoordinateSpace,
+        *,
+        check_dpi: bool = True,
+        tolerance_px: int = 0,
+    ) -> bool:
+        """Return True iff ``other`` matches PNG size, ``source_rect`` (within tolerance), and DPI."""
+        ok, _ = validate_coordinate_space_match(
+            self,
+            other,
+            tolerance_px=tolerance_px,
+            check_dpi=check_dpi,
+            raise_on_mismatch=False,
+        )
+        return ok
+
+    def to_coord_transform(
+        self,
+        *,
+        virtual_bounds: VirtualDesktopBounds | None = None,
+        monitor_id: int = 0,
+        monitor_origin: tuple[int, int] = (0, 0),
+        window_hwnd: int | None = None,
+    ) -> CoordTransform:
+        """Construct a :class:`CoordTransform` bound to this physical ``CoordinateSpace``."""
+        vb = virtual_bounds if virtual_bounds is not None else query_virtual_desktop_bounds()
+        return CoordTransform(
+            virtual_bounds=vb,
+            monitor_id=monitor_id,
+            monitor_origin=monitor_origin,
+            dpi_scale=self.dpi_scale,
+            window_hwnd=self.hwnd if window_hwnd is None else int(window_hwnd),
+            window_rect=self.source_rect,
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "png_width": self.png_width,
+            "png_height": self.png_height,
+            "source_rect": list(self.source_rect),
+            "window_dpi": self.window_dpi,
+            "dpi_scale": round(self.dpi_scale, 4),
+            "capture_generation": self.capture_generation,
+            "hwnd": self.hwnd,
+        }
+
+
+def validate_coordinate_space_match(
+    expected: CoordinateSpace,
+    actual: CoordinateSpace,
+    *,
+    tolerance_px: int = 0,
+    check_dpi: bool = True,
+    raise_on_mismatch: bool = False,
+) -> tuple[bool, str]:
+    """Verify two :class:`CoordinateSpace` bindings match in PNG size, source_rect, and window DPI."""
+    tol = max(0, int(tolerance_px))
+    if (expected.png_width, expected.png_height) != (actual.png_width, actual.png_height):
+        msg = (
+            f"PNG dimensions mismatch: expected {expected.png_width}x{expected.png_height}, "
+            f"got {actual.png_width}x{actual.png_height}"
+        )
+        if raise_on_mismatch:
+            raise CoordinateMismatchError(
+                msg,
+                reason=f"{ERR_COORDINATE_SPACE_MISMATCH}:PNG_DIMENSIONS",
+                expected=(expected.png_width, expected.png_height),
+                actual=(actual.png_width, actual.png_height),
+            )
+        return False, msg
+
+    if any(abs(a - b) > tol for a, b in zip(expected.source_rect, actual.source_rect, strict=True)):
+        msg = f"source_rect mismatch: expected {expected.source_rect}, got {actual.source_rect} (tol={tol})"
+        if raise_on_mismatch:
+            raise CoordinateMismatchError(
+                msg,
+                reason=f"{ERR_COORDINATE_SPACE_MISMATCH}:SOURCE_RECT",
+                expected=expected.source_rect,
+                actual=actual.source_rect,
+            )
+        return False, msg
+
+    if check_dpi and expected.window_dpi != actual.window_dpi:
+        msg = f"window_dpi mismatch: expected {expected.window_dpi}, got {actual.window_dpi}"
+        if raise_on_mismatch:
+            raise CoordinateMismatchError(
+                msg,
+                reason=f"{ERR_COORDINATE_SPACE_MISMATCH}:WINDOW_DPI",
+                expected=expected.window_dpi,
+                actual=actual.window_dpi,
+            )
+        return False, msg
+
+    return True, ""
+
+
+def reject_coordinate_mismatch(
+    expected: CoordinateSpace,
+    actual: CoordinateSpace,
+    *,
+    point_px: tuple[float, float] | None = None,
+    tolerance_px: int = 0,
+    check_dpi: bool = True,
+) -> CoordinateSpace:
+    """Fail closed with :class:`CoordinateMismatchError` on coordinate space or point bounds mismatch."""
+    validate_coordinate_space_match(
+        expected,
+        actual,
+        tolerance_px=tolerance_px,
+        check_dpi=check_dpi,
+        raise_on_mismatch=True,
+    )
+    if point_px is not None:
+        actual.image_point_to_screen(point_px[0], point_px[1])
+    return actual
+
+
+class PhysicalDpiScope:
+    """Scoped Win32 Per-Monitor V2 DPI-awareness guard with safe non-Windows fallback."""
+
+    def __init__(self, *, _setter: Any = None) -> None:
+        self._previous_ctx: Any = None
+        self._active: bool = False
+        self._setter = _setter
+
+    @property
+    def active(self) -> bool:
+        return self._active
+
+    @classmethod
+    def enter(cls, *, _setter: Any = None) -> PhysicalDpiScope:
+        scope = cls(_setter=_setter)
+        return scope.__enter__()
+
+    def __enter__(self) -> Self:
+        setter = self._setter
+        if setter is None and sys.platform == "win32":
+            try:
+                user32 = ctypes.WinDLL("user32", use_last_error=True)
+                fn = user32.SetThreadDpiAwarenessContext
+                fn.argtypes = [ctypes.c_void_p]
+                fn.restype = ctypes.c_void_p
+                setter = fn
+            except (OSError, AttributeError) as exc:
+                _LOGGER.debug("SetThreadDpiAwarenessContext unavailable: %s", exc)
+                setter = None
+        if setter is not None:
+            try:
+                prev = setter(ctypes.c_void_p(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2))
+                if prev:
+                    self._previous_ctx = prev
+                    self._setter = setter
+                    self._active = True
+            except (OSError, ValueError, TypeError) as exc:
+                _LOGGER.debug("PhysicalDpiScope enter failed: %s", exc)
+        return self
+
+    def close(self) -> None:
+        if self._active and self._setter is not None and self._previous_ctx is not None:
+            try:
+                self._setter(self._previous_ctx)
+            except (OSError, ValueError, TypeError) as exc:
+                _LOGGER.debug("PhysicalDpiScope restore failed: %s", exc)
+        self._active = False
+        self._previous_ctx = None
+
+    def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
+        self.close()
+
+
+def get_window_dpi(hwnd: int = 0) -> int:
+    """Query Win32 physical DPI for ``hwnd`` (or system DPI) with a safe ``96`` fallback."""
+    if sys.platform != "win32":
+        return 96
+    try:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        if hwnd:
+            dpi = int(user32.GetDpiForWindow(ctypes.c_void_p(hwnd)))
+            if dpi > 0:
+                return dpi
+        sys_dpi = int(user32.GetDpiForSystem())
+        if sys_dpi > 0:
+            return sys_dpi
+    except (OSError, AttributeError, ValueError, TypeError) as exc:
+        _LOGGER.debug("get_window_dpi fallback to 96: %s", exc)
+    return 96
 class _RECT(ctypes.Structure):
     _fields_ = [
         ("left", ctypes.c_long),
@@ -133,8 +427,8 @@ def query_virtual_desktop_bounds() -> VirtualDesktopBounds:
         height = int(user32.GetSystemMetrics(SM_CYVIRTUALSCREEN))
         if width > 0 and height > 0:
             return VirtualDesktopBounds(left=left, top=top, width=width, height=height)
-    except Exception:  # noqa: BLE001
-        pass
+    except (OSError, AttributeError, ValueError) as exc:
+        _LOGGER.debug("GetSystemMetrics fallback to 1080p: %s", exc)
     return VirtualDesktopBounds(0, 0, 1920, 1080)
 
 
@@ -157,8 +451,8 @@ def get_window_extended_bounds(hwnd: int) -> tuple[int, int, int, int] | None:
         height = int(rect.bottom - rect.top)
         if hr == 0 and width > 0 and height > 0:
             return (int(rect.left), int(rect.top), width, height)
-    except Exception:  # noqa: BLE001
-        pass
+    except (OSError, AttributeError, ValueError) as exc:
+        _LOGGER.debug("DwmGetWindowAttribute fallback to client rect: %s", exc)
 
     try:
         user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -168,7 +462,8 @@ def get_window_extended_bounds(hwnd: int) -> tuple[int, int, int, int] | None:
         pt = _POINT(0, 0)
         user32.ClientToScreen(hwnd, ctypes.byref(pt))
         return (int(pt.x), int(pt.y), int(crect.right), int(crect.bottom))
-    except Exception:  # noqa: BLE001
+    except (OSError, AttributeError, ValueError) as exc:
+        _LOGGER.debug("GetClientRect failed: %s", exc)
         return None
 
 
@@ -225,8 +520,8 @@ class CoordTransform:
         """Convert ``Normalized1000`` into ``ContentViewportPx``."""
         crect = self.effective_content_rect()
         _, _, cw, ch = crect
-        cx = int(round((pt.x_norm / 1000.0) * cw))
-        cy = int(round((pt.y_norm / 1000.0) * ch))
+        cx = round((pt.x_norm / 1000.0) * cw)
+        cy = round((pt.y_norm / 1000.0) * ch)
         return ContentViewportPx(x=cx, y=cy, content_rect=crect)
 
     def content_to_norm(self, pt: ContentViewportPx) -> Normalized1000:
@@ -274,24 +569,24 @@ class CoordTransform:
         """Convert ``VirtualDesktopPx`` into DPI-scaled ``MonitorLocalPx``."""
         ox, oy = self.monitor_origin
         scale = self.dpi_scale if self.dpi_scale > 0 else 1.0
-        lx = int(round((pt.x - ox) / scale))
-        ly = int(round((pt.y - oy) / scale))
+        lx = round((pt.x - ox) / scale)
+        ly = round((pt.y - oy) / scale)
         return MonitorLocalPx(monitor_id=self.monitor_id, x=lx, y=ly, dpi_scale=scale)
 
     def monitor_to_virtual(self, pt: MonitorLocalPx) -> VirtualDesktopPx:
         """Convert DPI-scaled ``MonitorLocalPx`` into ``VirtualDesktopPx``."""
         ox, oy = self.monitor_origin
         scale = pt.dpi_scale if pt.dpi_scale > 0 else (self.dpi_scale if self.dpi_scale > 0 else 1.0)
-        vx = int(round(ox + pt.x * scale))
-        vy = int(round(oy + pt.y * scale))
+        vx = round(ox + pt.x * scale)
+        vy = round(oy + pt.y * scale)
         return VirtualDesktopPx(x=vx, y=vy)
 
     def anchor_to_window(self, anchor: RelativeAnchor) -> WindowClientPx:
         """Resolve a ``RelativeAnchor`` (in window client coordinates) into ``WindowClientPx``."""
         x1, y1, x2, y2 = anchor.anchor_box
         _, _, ww, wh = self.window_rect
-        px = int(round(x1 + (x2 - x1) * anchor.dx_pct))
-        py = int(round(y1 + (y2 - y1) * anchor.dy_pct))
+        px = round(x1 + (x2 - x1) * anchor.dx_pct)
+        py = round(y1 + (y2 - y1) * anchor.dy_pct)
         return WindowClientPx(
             hwnd=self.window_hwnd,
             x=px,
@@ -353,8 +648,8 @@ def localized_roi_mad(
 
     xn = _clamp_1000(x_norm)
     yn = _clamp_1000(y_norm)
-    cx = int(round((xn / 1000.0) * (w - 1)))
-    cy = int(round((yn / 1000.0) * (h - 1)))
+    cx = round((xn / 1000.0) * (w - 1))
+    cy = round((yn / 1000.0) * (h - 1))
     r = max(1, int(radius_px))
 
     left = max(0, cx - r)
@@ -372,21 +667,29 @@ def localized_roi_mad(
 
 
 __all__ = [
+    "DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2",
     "DWMWA_EXTENDED_FRAME_BOUNDS",
+    "ERR_COORDINATE_SPACE_MISMATCH",
     "SM_CXVIRTUALSCREEN",
     "SM_CYVIRTUALSCREEN",
     "SM_XVIRTUALSCREEN",
     "SM_YVIRTUALSCREEN",
     "ContentViewportPx",
     "CoordTransform",
+    "CoordinateMismatchError",
+    "CoordinateSpace",
     "MonitorLocalPx",
     "Normalized1000",
+    "PhysicalDpiScope",
     "RelativeAnchor",
     "VirtualDesktopBounds",
     "VirtualDesktopPx",
     "WindowClientPx",
     "detect_content_viewport",
+    "get_window_dpi",
     "get_window_extended_bounds",
     "localized_roi_mad",
     "query_virtual_desktop_bounds",
+    "reject_coordinate_mismatch",
+    "validate_coordinate_space_match",
 ]

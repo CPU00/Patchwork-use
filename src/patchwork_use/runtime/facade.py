@@ -10,13 +10,13 @@ and default closed-loop task handlers behind 8 ergonomic methods:
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
 import inspect
-from pathlib import Path
 import tempfile
 import time
-from typing import Any, Literal, cast
 import uuid
+from collections.abc import Callable, Sequence
+from pathlib import Path
+from typing import Any, Literal, Self, cast
 
 from ..adapters.base import SkillAdapter
 from ..adapters.win32_desktop import Win32DesktopAdapter
@@ -26,7 +26,7 @@ from ..capabilities.registry import (
     CapabilityProviderEntry,
     CapabilityRegistry,
 )
-from ..core.gateway import ActionGateway, ActionIntent, GatewayDecision, PRIORITY_HUMAN
+from ..core.gateway import PRIORITY_HUMAN, ActionGateway, ActionIntent, GatewayDecision
 from ..core.policy import ActionSideEffect, SecurityPolicyEngine, TrustLevel
 from ..core.protocol import ActionSpec
 from ..kernel.paths import is_unc_or_device_path
@@ -375,7 +375,7 @@ def execute_catalog_skill(
         in_adapter = step.action in adapter_caps
 
         if not entries and not in_adapter:
-            return {
+            out_unavail: dict[str, Any] = {
                 "ok": False,
                 "execution_mode": "blocked",
                 "reason": "CAPABILITY_UNAVAILABLE",
@@ -385,6 +385,18 @@ def execute_catalog_skill(
                 "steps_executed": len(executed_steps),
                 "executed_steps": executed_steps,
             }
+            tracker = getattr(gateway, "promotion_tracker", None)
+            if tracker is not None:
+                hint = tracker.record_intent(
+                    capability=step.action,
+                    target=skill.skill_id,
+                    arguments=step_params,
+                    blocked_reason="CAPABILITY_UNAVAILABLE",
+                    detail=out_unavail,
+                )
+                if hint is not None:
+                    out_unavail["skill_promotion_hint"] = hint.to_dict()
+            return out_unavail
 
         step_action_id = f"skill_{skill.skill_id}_{step.step_id}_{uuid.uuid4().hex[:8]}"
         if entries:
@@ -723,7 +735,7 @@ class PatchworkRuntime:
                     return item.invoke_with_context(ctx, call_params)
                 return invoke_capability_handler(spec.handler, ctx, call_params)
 
-            setattr(_cap_handler, "_capability_spec", spec)
+            _cap_handler._capability_spec = spec  # type: ignore[attr-defined]
             entry = self.capability_registry.register(
                 capability=spec.name,
                 tier=eff_tier,
@@ -1196,10 +1208,10 @@ class PatchworkRuntime:
         if self.cross_process_lease is not None:
             self.cross_process_lease.close()
 
-    def __enter__(self) -> PatchworkRuntime:
+    def __enter__(self) -> Self:
         return self
 
-    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
+    def __exit__(self, exc_type: object, exc_val: object, exc_tb: object) -> None:
         self.close()
 
 

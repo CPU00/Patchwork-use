@@ -7,16 +7,16 @@ Prevents upstream LLM / Coding Agent callers from self-declaring elevated
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
 import json
 import re
-from typing import TYPE_CHECKING, Any, cast
 import unicodedata
+from collections.abc import Mapping, Sequence
+from typing import TYPE_CHECKING, Any, cast
 
 from .policy import (
+    UNTRUSTED_TRUST_LEVELS,
     ActionSideEffect,
     TrustLevel,
-    UNTRUSTED_TRUST_LEVELS,
 )
 
 if TYPE_CHECKING:
@@ -234,9 +234,7 @@ def resolve_trust_level(
         )
     elif raw_clean in VALID_TRUST_LEVELS:
         candidate = cast(TrustLevel, raw_clean)
-        if is_internal:
-            resolved = candidate
-        elif candidate in UNTRUSTED_TRUST_LEVELS or candidate == "model_inferred":
+        if is_internal or candidate in UNTRUSTED_TRUST_LEVELS or candidate == "model_inferred":
             resolved = candidate
         else:
             # External / non-internal sources cannot claim system/user/verified_skill.
@@ -268,22 +266,23 @@ def resolve_side_effect(
 
     if cap in CAPABILITY_MIN_SIDE_EFFECT:
         floor: ActionSideEffect = CAPABILITY_MIN_SIDE_EFFECT[cap]
-    elif cap.startswith(("desktop.", "input.")):
-        floor = "local_write"
-    elif cap.startswith("computer.") and cap not in _READ_ONLY_OS_CAPABILITIES:
-        floor = "local_write"
-    elif cap.startswith("artifact.") and not cap.endswith(".read"):
-        floor = "local_write"
-    elif cap.startswith(("file.write", "fs.write", "write_")):
+    elif (
+        cap.startswith(("desktop.", "input.", "file.write", "fs.write", "write_"))
+        or (cap.startswith("computer.") and cap not in _READ_ONLY_OS_CAPABILITIES)
+        or (cap.startswith("artifact.") and not cap.endswith(".read"))
+    ):
         floor = "local_write"
     elif cap.startswith(("terminal.", "cli.")):
         floor = "system_exec"
     else:
         floor = "read_only"
 
-    if _is_os_input_capability(cap) and _has_irreversible_semantics(target, arguments):
-        if _SIDE_EFFECT_RANK["external_write"] > _SIDE_EFFECT_RANK[floor]:
-            floor = "external_write"
+    if (
+        _is_os_input_capability(cap)
+        and _has_irreversible_semantics(target, arguments)
+        and _SIDE_EFFECT_RANK["external_write"] > _SIDE_EFFECT_RANK[floor]
+    ):
+        floor = "external_write"
 
     raw_clean = str(raw_side_effect).strip().lower() if raw_side_effect is not None else ""
     if not raw_clean:
@@ -306,10 +305,10 @@ def _normalize_box(
     if box is None:
         return None
     return (
-        int(round(box[0])),
-        int(round(box[1])),
-        int(round(box[2])),
-        int(round(box[3])),
+        round(box[0]),
+        round(box[1]),
+        round(box[2]),
+        round(box[3]),
     )
 
 
@@ -331,16 +330,26 @@ def build_authorized_intent(
     max_revision_skew: int | None = None,
     deadline_ns: int | None = None,
     expected_hwnd: int | None = None,
+    expected_pid: int | None = None,
+    observation_epoch: int | None = None,
+    metadata_complete: bool | None = None,
+    target_app: str = "",
+    target_window_title: str = "",
+    allow_restricted_targets: bool = False,
+    trace_id: str = "",
+    coordinate_space: Any = None,
     resources: Sequence[str] = (),
     structured_box_norm: tuple[float, float, float, float] | None = None,
     visual_box_norm: tuple[float, float, float, float] | None = None,
-) -> "ActionIntent":
+) -> ActionIntent:
     """Construct an :class:`ActionIntent` with server-assigned trust and side-effect floor."""
     from .gateway import ActionIntent
 
     args_copy = dict(arguments) if arguments is not None else {}
     ctx_list = [str(item) for item in context_texts]
     cap_clean = str(capability or "").strip()
+    src_norm = str(source or "").strip().lower()
+    eff_allow_restricted = bool(allow_restricted_targets) and (src_norm in INTERNAL_TRUSTED_SOURCES)
 
     trust_level = resolve_trust_level(
         source,
@@ -378,6 +387,12 @@ def build_authorized_intent(
         lease_epoch=lease_epoch,
         deadline_ns=deadline_ns,
         expected_hwnd=expected_hwnd,
+        expected_pid=expected_pid,
+        observation_epoch=observation_epoch,
+        metadata_complete=metadata_complete,
+        target_app=target_app,
+        target_window_title=target_window_title,
+        allow_restricted_targets=eff_allow_restricted,
         dry_run=dry_run,
         max_revision_skew=max_revision_skew,
         trust_level=trust_level,
@@ -387,6 +402,8 @@ def build_authorized_intent(
         structured_box_norm=_normalize_box(structured_box_norm),
         visual_box_norm=_normalize_box(visual_box_norm),
         resources=tuple(norm_resources),
+        trace_id=trace_id,
+        coordinate_space=coordinate_space,
     )
 
 

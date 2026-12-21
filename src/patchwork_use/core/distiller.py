@@ -6,20 +6,53 @@ reusable MaaFramework pipeline nodes or Patchwork-Use macro nodes.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from dataclasses import asdict, dataclass
 import hashlib
 import json
-from pathlib import Path
+import re
+import threading
 import time
-from typing import Any
+from collections import OrderedDict
+from collections.abc import Mapping, Sequence
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any, Literal
 
 import numpy as np
 from PIL import Image
 
+DEFAULT_MAX_TRACKED_INTENTS: int = 256
+DEFAULT_PROMOTION_THRESHOLD: int = 3
+ESCAPE_HATCH_CLI_CAPABILITIES: frozenset[str] = frozenset({"cli.run", "cli_run", "terminal.run"})
+ESCAPE_HATCH_GUI_PREFIXES: tuple[str, ...] = ("computer.", "desktop.", "input.")
+_READ_ONLY_OBSERVATION_CAPS: frozenset[str] = frozenset(
+    {
+        "computer.observe",
+        "computer.inspect",
+        "desktop.find_window",
+        "desktop.inspect_ui",
+    }
+)
+_VOLATILE_FINGERPRINT_KEYS: frozenset[str] = frozenset(
+    {
+        "action_id",
+        "approval_token",
+        "deadline_ns",
+        "lease_epoch",
+        "lease_id",
+        "nonce",
+        "observation_epoch",
+        "observed_revision",
+        "trace_id",
+        "ts",
+        "ts_ns",
+        "timestamp",
+    }
+)
+_SAFE_SLUG_RE = re.compile(r"[^a-z0-9]+")
 
-def _clamp_1000(val: float | int) -> int:
-    return max(0, min(1000, int(round(float(val)))))
+
+def _clamp_1000(val: float) -> int:
+    return max(0, min(1000, round(float(val))))
 
 
 def _normalize_target_key(target_desc: str) -> str:
@@ -58,10 +91,10 @@ def match_patch_ncc(
         return (False, 0.0, 0, 0)
 
     if roi_norm is not None:
-        rx1 = max(0, min(w - 1, int(round((_clamp_1000(roi_norm[0]) / 1000.0) * w))))
-        ry1 = max(0, min(h - 1, int(round((_clamp_1000(roi_norm[1]) / 1000.0) * h))))
-        rx2 = max(rx1 + 1, min(w, int(round((_clamp_1000(roi_norm[2]) / 1000.0) * w))))
-        ry2 = max(ry1 + 1, min(h, int(round((_clamp_1000(roi_norm[3]) / 1000.0) * h))))
+        rx1 = max(0, min(w - 1, round((_clamp_1000(roi_norm[0]) / 1000.0) * w)))
+        ry1 = max(0, min(h - 1, round((_clamp_1000(roi_norm[1]) / 1000.0) * h)))
+        rx2 = max(rx1 + 1, min(w, round((_clamp_1000(roi_norm[2]) / 1000.0) * w)))
+        ry2 = max(ry1 + 1, min(h, round((_clamp_1000(roi_norm[3]) / 1000.0) * h)))
     else:
         rx1, ry1, rx2, ry2 = 0, 0, w, h
 
@@ -182,8 +215,8 @@ def _extract_entry_text_and_xy(
     if xn is not None and yn is not None:
         return (text, _clamp_1000(xn), _clamp_1000(yn))
     if all(hasattr(entry, k) for k in ("x1", "y1", "x2", "y2")):
-        cx = (float(getattr(entry, "x1")) + float(getattr(entry, "x2"))) / 2.0
-        cy = (float(getattr(entry, "y1")) + float(getattr(entry, "y2"))) / 2.0
+        cx = (float(entry.x1) + float(entry.x2)) / 2.0
+        cy = (float(entry.y1) + float(entry.y2)) / 2.0
         return (text, _clamp_1000(cx), _clamp_1000(cy))
     return (text, None, None)
 
@@ -270,8 +303,8 @@ class LearnedAnchorCache:
         w, h = rgb.size
         phash = compute_image_phash(rgb)
 
-        cx = int(round((xn / 1000.0) * w))
-        cy = int(round((yn / 1000.0) * h))
+        cx = round((xn / 1000.0) * w)
+        cy = round((yn / 1000.0) * h)
         half = max(4, int(patch_size) // 2)
         px1 = max(0, cx - half)
         py1 = max(0, cy - half)
@@ -448,10 +481,275 @@ class LearnedAnchorCache:
         }
 
 
+def is_escape_hatch_capability(capability: str) -> bool:
+    """Return True for raw CLI / GUI escape-hatch capabilities eligible for skill promotion."""
+    cap = str(capability or "").strip().casefold()
+    if not cap or cap in _READ_ONLY_OBSERVATION_CAPS:
+        return False
+    return cap in ESCAPE_HATCH_CLI_CAPABILITIES or cap.startswith(ESCAPE_HATCH_GUI_PREFIXES)
+
+
+def classify_promotion_trigger(
+    capability: str,
+    *,
+    blocked_reason: str = "",
+    detail: Mapping[str, Any] | None = None,
+) -> Literal["escape_hatch", "capability_unavailable"] | None:
+    """Determine whether an action intent/outcome warrants promotion tracking."""
+    reason = str(blocked_reason or "").strip().upper()
+    det_reason = str((detail or {}).get("reason", "")).strip().upper()
+    if reason == "CAPABILITY_UNAVAILABLE" or det_reason == "CAPABILITY_UNAVAILABLE":
+        return "capability_unavailable"
+    if is_escape_hatch_capability(capability):
+        return "escape_hatch"
+    return None
+
+
+def _normalize_arg_value(val: Any) -> Any:
+    if isinstance(val, str):
+        return " ".join(val.strip().split())
+    if isinstance(val, Path):
+        return str(val).replace("\\", "/")
+    if isinstance(val, Mapping):
+        return {
+            str(k).strip().casefold(): _normalize_arg_value(v)
+            for k, v in sorted(val.items(), key=lambda item: str(item[0]))
+            if str(k).strip().casefold() not in _VOLATILE_FINGERPRINT_KEYS
+        }
+    if isinstance(val, (list, tuple)):
+        return [_normalize_arg_value(item) for item in val]
+    return val
+
+
+def normalize_intent_for_fingerprint(
+    capability: str,
+    target: str = "",
+    arguments: Mapping[str, Any] | None = None,
+    *,
+    trigger_kind: str = "escape_hatch",
+) -> dict[str, Any]:
+    """Build a canonical, volatile-field-free dictionary for SHA-256 intent fingerprinting."""
+    cap_norm = str(capability or "").strip().casefold()
+    if cap_norm in {"cli_run", "cli.run"}:
+        cap_norm = "cli.run"
+    return {
+        "trigger_kind": str(trigger_kind or "escape_hatch").strip().casefold(),
+        "capability": cap_norm,
+        "target": _normalize_target_key(str(target or "")),
+        "arguments": _normalize_arg_value(dict(arguments or {})),
+    }
+
+
+def compute_intent_fingerprint(
+    capability: str,
+    target: str = "",
+    arguments: Mapping[str, Any] | None = None,
+    *,
+    trigger_kind: str = "escape_hatch",
+) -> str:
+    """Compute a deterministic SHA-256 hex digest over normalized intent fields."""
+    canonical_doc = normalize_intent_for_fingerprint(
+        capability,
+        target,
+        arguments,
+        trigger_kind=trigger_kind,
+    )
+    encoded = json.dumps(
+        canonical_doc,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        default=str,
+    ).encode()
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _suggest_skill_name(capability: str, target: str, fingerprint: str) -> str:
+    cap_slug = _SAFE_SLUG_RE.sub("_", str(capability or "skill").casefold()).strip("_") or "skill"
+    tgt_slug = _SAFE_SLUG_RE.sub("_", str(target or "").casefold()).strip("_")
+    base = f"{cap_slug}_{tgt_slug}" if tgt_slug else cap_slug
+    return f"promoted_{base[:32]}_{fingerprint[:8]}"
+
+
+@dataclass(frozen=True, slots=True)
+class SkillPromotionHint:
+    """Advisory hint emitted when a raw escape-hatch or fallback repeats past threshold."""
+
+    fingerprint: str
+    candidate_id: str
+    capability: str
+    target: str
+    trigger_kind: Literal["escape_hatch", "capability_unavailable"]
+    count: int
+    threshold: int
+    first_seen_ms: int
+    last_seen_ms: int
+    suggested_skill_name: str
+    message: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "fingerprint": self.fingerprint,
+            "candidate_id": self.candidate_id,
+            "capability": self.capability,
+            "target": self.target,
+            "trigger_kind": self.trigger_kind,
+            "count": self.count,
+            "threshold": self.threshold,
+            "first_seen_ms": self.first_seen_ms,
+            "last_seen_ms": self.last_seen_ms,
+            "suggested_skill_name": self.suggested_skill_name,
+            "message": self.message,
+        }
+
+
+@dataclass(slots=True)
+class _TrackedIntentEntry:
+    fingerprint: str
+    capability: str
+    target: str
+    trigger_kind: Literal["escape_hatch", "capability_unavailable"]
+    count: int
+    first_seen_ms: int
+    last_seen_ms: int
+
+
+class EscapeHatchPromotionTracker:
+    """Bounded LRU tracker emitting advisory ``skill_promotion_hint`` metadata on repetition."""
+
+    def __init__(
+        self,
+        *,
+        max_tracked: int = DEFAULT_MAX_TRACKED_INTENTS,
+        promotion_threshold: int = DEFAULT_PROMOTION_THRESHOLD,
+    ) -> None:
+        if isinstance(max_tracked, bool) or not isinstance(max_tracked, int) or max_tracked < 1:
+            raise ValueError("max_tracked must be a positive integer")
+        if (
+            isinstance(promotion_threshold, bool)
+            or not isinstance(promotion_threshold, int)
+            or promotion_threshold < 1
+        ):
+            raise ValueError("promotion_threshold must be a positive integer")
+        self.max_tracked: int = max_tracked
+        self.promotion_threshold: int = promotion_threshold
+        self._lock = threading.RLock()
+        self._entries: OrderedDict[str, _TrackedIntentEntry] = OrderedDict()
+
+    def tracked_count(self) -> int:
+        with self._lock:
+            return len(self._entries)
+
+    def get_count(self, fingerprint: str) -> int:
+        with self._lock:
+            entry = self._entries.get(fingerprint)
+            return entry.count if entry is not None else 0
+
+    def reset(self) -> None:
+        with self._lock:
+            self._entries.clear()
+
+    def _to_hint(self, entry: _TrackedIntentEntry) -> SkillPromotionHint:
+        suggested = _suggest_skill_name(entry.capability, entry.target, entry.fingerprint)
+        candidate_id = f"skill_promo:{entry.fingerprint[:16]}"
+        message = (
+            f"Repeated {entry.trigger_kind} sequence '{entry.capability}' "
+            f"(count={entry.count} >= threshold={self.promotion_threshold}, "
+            f"fingerprint={entry.fingerprint[:12]}); consider distilling into typed skill '{suggested}'."
+        )
+        return SkillPromotionHint(
+            fingerprint=entry.fingerprint,
+            candidate_id=candidate_id,
+            capability=entry.capability,
+            target=entry.target,
+            trigger_kind=entry.trigger_kind,
+            count=entry.count,
+            threshold=self.promotion_threshold,
+            first_seen_ms=entry.first_seen_ms,
+            last_seen_ms=entry.last_seen_ms,
+            suggested_skill_name=suggested,
+            message=message,
+        )
+
+    def record(
+        self,
+        capability: str,
+        target: str = "",
+        arguments: Mapping[str, Any] | None = None,
+        *,
+        trigger_kind: Literal["escape_hatch", "capability_unavailable"] = "escape_hatch",
+    ) -> SkillPromotionHint | None:
+        """Record one invocation and return a :class:`SkillPromotionHint` once count >= threshold."""
+        fp = compute_intent_fingerprint(capability, target, arguments, trigger_kind=trigger_kind)
+        now_ms = int(time.time() * 1000)
+        with self._lock:
+            existing = self._entries.get(fp)
+            if existing is None:
+                while len(self._entries) >= self.max_tracked:
+                    self._entries.popitem(last=False)
+                entry = _TrackedIntentEntry(
+                    fingerprint=fp,
+                    capability=str(capability or "").strip(),
+                    target=str(target or "").strip(),
+                    trigger_kind=trigger_kind,
+                    count=1,
+                    first_seen_ms=now_ms,
+                    last_seen_ms=now_ms,
+                )
+                self._entries[fp] = entry
+            else:
+                existing.count += 1
+                existing.last_seen_ms = now_ms
+                self._entries.move_to_end(fp)
+                entry = existing
+            if entry.count >= self.promotion_threshold:
+                return self._to_hint(entry)
+            return None
+
+    def record_intent(
+        self,
+        *,
+        capability: str,
+        target: str = "",
+        arguments: Mapping[str, Any] | None = None,
+        blocked_reason: str = "",
+        detail: Mapping[str, Any] | None = None,
+    ) -> SkillPromotionHint | None:
+        """Record intent only if it qualifies as an escape-hatch or ``CAPABILITY_UNAVAILABLE`` fallback."""
+        trigger = classify_promotion_trigger(capability, blocked_reason=blocked_reason, detail=detail)
+        if trigger is None:
+            return None
+        eff_cap = capability
+        if trigger == "capability_unavailable" and detail is not None:
+            req_cap = str(detail.get("required_capability", "") or "").strip()
+            if req_cap:
+                eff_cap = req_cap
+        return self.record(eff_cap, target, arguments, trigger_kind=trigger)
+
+    def promotion_candidates(self) -> tuple[SkillPromotionHint, ...]:
+        """Snapshot all tracked entries that reached ``promotion_threshold``."""
+        with self._lock:
+            return tuple(
+                self._to_hint(entry)
+                for entry in self._entries.values()
+                if entry.count >= self.promotion_threshold
+            )
+
+
 __all__ = [
+    "DEFAULT_MAX_TRACKED_INTENTS",
+    "DEFAULT_PROMOTION_THRESHOLD",
+    "ESCAPE_HATCH_CLI_CAPABILITIES",
+    "ESCAPE_HATCH_GUI_PREFIXES",
     "DistilledAnchor",
+    "EscapeHatchPromotionTracker",
     "LearnedAnchorCache",
+    "SkillPromotionHint",
+    "classify_promotion_trigger",
     "compute_image_phash",
+    "compute_intent_fingerprint",
     "hamming_distance",
+    "is_escape_hatch_capability",
     "match_patch_ncc",
+    "normalize_intent_for_fingerprint",
 ]

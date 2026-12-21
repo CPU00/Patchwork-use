@@ -11,17 +11,31 @@ actions so that:
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
 import os
-from pathlib import Path
 import threading
 import time
-from typing import TYPE_CHECKING, Any, Literal
 import uuid
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Literal
 
+from .coords import (
+    ERR_COORDINATE_SPACE_MISMATCH,
+    CoordinateSpace,
+    validate_coordinate_space_match,
+)
 from .cost_guard import BudgetExceededError, CostGuard
-from .policy import ActionSideEffect, SecurityPolicyEngine, TrustLevel
+from .distiller import (
+    EscapeHatchPromotionTracker,
+    is_escape_hatch_capability,
+)
+from .policy import (
+    ActionSideEffect,
+    SecurityPolicyEngine,
+    TrustLevel,
+    is_gui_actuation_capability,
+)
 
 if TYPE_CHECKING:
     from ..kernel.types import CommitPointSpec, ExecutionProfile
@@ -284,9 +298,12 @@ class LeaseManager:
                 return "human"
             if self._active_lease_id is not None:
                 lease = self._leases.get(self._active_lease_id)
-                if lease is not None and not lease.revoked:
-                    if lease.expires_at_ns is None or time.monotonic_ns() < lease.expires_at_ns:
-                        return lease.owner
+                if (
+                    lease is not None
+                    and not lease.revoked
+                    and (lease.expires_at_ns is None or time.monotonic_ns() < lease.expires_at_ns)
+                ):
+                    return lease.owner
             return "none"
 
 
@@ -297,7 +314,12 @@ class WorldState:
     revision: int = 0
     timestamp_ns: int = 0
     active_hwnd: int = 0
+    active_pid: int = 0
+    active_app_name: str = ""
     active_window_title: str = ""
+    observation_epoch: int = 0
+    metadata_complete: bool = True
+    coordinate_space: CoordinateSpace | None = None
     control_owner: str = "none"
     lease_epoch: int = 0
     user_speaking: bool = False
@@ -309,15 +331,20 @@ class WorldState:
 
 _WORLD_STATE_FIELDS: frozenset[str] = frozenset(
     {
+        "active_app_name",
         "active_hwnd",
+        "active_pid",
         "active_window_title",
         "control_owner",
-        "lease_epoch",
-        "user_speaking",
+        "coordinate_space",
         "dry_run",
         "last_action_ok",
+        "lease_epoch",
+        "metadata_complete",
+        "observation_epoch",
         "pending_intent_ids",
         "recent_events",
+        "user_speaking",
     }
 )
 
@@ -344,12 +371,32 @@ class WorldStateStore:
         with self._lock:
             return self._state.active_hwnd
 
+    @property
+    def active_pid(self) -> int:
+        with self._lock:
+            return self._state.active_pid
+
+    @property
+    def observation_epoch(self) -> int:
+        with self._lock:
+            return self._state.observation_epoch
+
+    @property
+    def metadata_complete(self) -> bool:
+        with self._lock:
+            return self._state.metadata_complete
+
     def _copy_state(self) -> WorldState:
         return WorldState(
             revision=self._state.revision,
             timestamp_ns=self._state.timestamp_ns,
             active_hwnd=self._state.active_hwnd,
+            active_pid=self._state.active_pid,
+            active_app_name=self._state.active_app_name,
             active_window_title=self._state.active_window_title,
+            observation_epoch=self._state.observation_epoch,
+            metadata_complete=self._state.metadata_complete,
+            coordinate_space=self._state.coordinate_space,
             control_owner=self._state.control_owner,
             lease_epoch=self._state.lease_epoch,
             user_speaking=self._state.user_speaking,
@@ -359,9 +406,33 @@ class WorldStateStore:
             recent_events=[dict(ev) for ev in self._state.recent_events],
         )
 
+    def advance_observation_epoch(self) -> int:
+        """Monotonically advance ``observation_epoch`` and ``revision``, returning the new epoch."""
+        with self._lock:
+            self._state.observation_epoch += 1
+            self._state.revision += 1
+            self._state.timestamp_ns = time.monotonic_ns()
+            return self._state.observation_epoch
+
     def update(self, **kwargs: Any) -> WorldState:
         """Apply field updates, increment ``revision``, and return a snapshot."""
         with self._lock:
+            prev_hwnd = self._state.active_hwnd
+            prev_pid = self._state.active_pid
+            prev_app = self._state.active_app_name
+            prev_meta = self._state.metadata_complete
+            explicit_epoch = "observation_epoch" in kwargs
+
+            if explicit_epoch:
+                raw_ep = kwargs["observation_epoch"]
+                if isinstance(raw_ep, bool) or not isinstance(raw_ep, int):
+                    raise ValueError("observation_epoch must be an integer")
+                if raw_ep < self._state.observation_epoch:
+                    raise ValueError(
+                        f"observation_epoch must be monotonic (>= {self._state.observation_epoch}), "
+                        f"got {raw_ep}"
+                    )
+
             for key, val in kwargs.items():
                 if key not in _WORLD_STATE_FIELDS:
                     raise KeyError(f"Unknown WorldState field: {key!r}")
@@ -371,6 +442,15 @@ class WorldStateStore:
                     setattr(self._state, key, [dict(e) for e in val][-self._max_recent_events :])
                 else:
                     setattr(self._state, key, val)
+
+            if not explicit_epoch and (
+                self._state.active_hwnd != prev_hwnd
+                or self._state.active_pid != prev_pid
+                or self._state.active_app_name != prev_app
+                or (prev_meta and not self._state.metadata_complete)
+            ):
+                self._state.observation_epoch += 1
+
             self._state.revision += 1
             self._state.timestamp_ns = time.monotonic_ns()
             return self._copy_state()
@@ -404,7 +484,14 @@ class WorldStateStore:
             "revision": snap.revision,
             "timestamp_ns": snap.timestamp_ns,
             "active_hwnd": snap.active_hwnd,
+            "active_pid": snap.active_pid,
+            "active_app_name": snap.active_app_name,
             "active_window_title": snap.active_window_title,
+            "observation_epoch": snap.observation_epoch,
+            "metadata_complete": snap.metadata_complete,
+            "coordinate_space": (
+                snap.coordinate_space.to_dict() if snap.coordinate_space is not None else None
+            ),
             "control_owner": snap.control_owner,
             "lease_epoch": snap.lease_epoch,
             "user_speaking": snap.user_speaking,
@@ -429,6 +516,12 @@ class ActionIntent:
     lease_epoch: int | None = None
     deadline_ns: int | None = None
     expected_hwnd: int | None = None
+    expected_pid: int | None = None
+    observation_epoch: int | None = None
+    metadata_complete: bool | None = None
+    target_app: str = ""
+    target_window_title: str = ""
+    allow_restricted_targets: bool = False
     dry_run: bool | None = None
     cancel_event: threading.Event | None = None
     max_revision_skew: int | None = None
@@ -439,6 +532,12 @@ class ActionIntent:
     structured_box_norm: tuple[int, int, int, int] | None = None
     visual_box_norm: tuple[int, int, int, int] | None = None
     resources: tuple[str, ...] = ()
+    trace_id: str = ""
+    coordinate_space: CoordinateSpace | None = None
+
+    def __post_init__(self) -> None:
+        tid = str(self.trace_id or "").strip()
+        self.trace_id = tid if tid else f"tr_{uuid.uuid4().hex[:16]}"
 
 
 @dataclass(slots=True)
@@ -454,6 +553,101 @@ class GatewayDecision:
     lease_epoch: int = 0
     world_revision: int = 0
     execution_mode: Literal["simulated", "executed", "verified", "blocked"] = "simulated"
+    trace_id: str = ""
+    skill_promotion_hint: dict[str, Any] | None = None
+
+    def __post_init__(self) -> None:
+        tid = str(self.trace_id or "").strip()
+        self.trace_id = tid if tid else f"tr_{uuid.uuid4().hex[:16]}"
+
+
+def validate_window_and_coord_freshness(
+    intent: ActionIntent,
+    snap: WorldState,
+) -> tuple[str, dict[str, Any]] | None:
+    """Validate Step 5 target-window identity, monotonic observation epoch, metadata completeness, and DPI coords."""
+    meta_ok = (snap.metadata_complete is not False) and (intent.metadata_complete is not False)
+    needs_complete_meta = (
+        (intent.metadata_complete is False)
+        or (intent.side_effect != "read_only")
+        or is_gui_actuation_capability(intent.capability)
+        or (intent.expected_hwnd is not None)
+        or (intent.expected_pid is not None)
+        or (intent.observation_epoch is not None)
+    )
+    if not meta_ok and needs_complete_meta:
+        return (
+            "STALE_WINDOW",
+            {
+                "ok": False,
+                "reason": "STALE_WINDOW",
+                "metadata_complete": False,
+                "expected_hwnd": intent.expected_hwnd,
+                "active_hwnd": snap.active_hwnd,
+                "expected_pid": intent.expected_pid,
+                "active_pid": snap.active_pid,
+            },
+        )
+
+    if (
+        intent.expected_hwnd is not None
+        and intent.expected_hwnd != 0
+        and snap.active_hwnd != 0
+        and intent.expected_hwnd != snap.active_hwnd
+    ):
+        return (
+            "STALE_WINDOW",
+            {
+                "ok": False,
+                "reason": "STALE_WINDOW",
+                "expected_hwnd": intent.expected_hwnd,
+                "active_hwnd": snap.active_hwnd,
+            },
+        )
+
+    if intent.expected_pid is not None and (
+        intent.expected_pid <= 0 or snap.active_pid <= 0 or intent.expected_pid != snap.active_pid
+    ):
+        return (
+            "STALE_WINDOW",
+            {
+                "ok": False,
+                "reason": "STALE_WINDOW",
+                "expected_pid": intent.expected_pid,
+                "active_pid": snap.active_pid,
+            },
+        )
+
+    if intent.observation_epoch is not None and (
+        intent.observation_epoch < 0 or intent.observation_epoch != snap.observation_epoch
+    ):
+        return (
+            "STALE_WINDOW",
+            {
+                "ok": False,
+                "reason": "STALE_WINDOW",
+                "expected_observation_epoch": intent.observation_epoch,
+                "current_observation_epoch": snap.observation_epoch,
+            },
+        )
+
+    if intent.coordinate_space is not None and snap.coordinate_space is not None:
+        ok_cs, msg_cs = validate_coordinate_space_match(
+            intent.coordinate_space,
+            snap.coordinate_space,
+            raise_on_mismatch=False,
+        )
+        if not ok_cs:
+            return (
+                ERR_COORDINATE_SPACE_MISMATCH,
+                {
+                    "ok": False,
+                    "reason": ERR_COORDINATE_SPACE_MISMATCH,
+                    "mismatch": msg_cs,
+                },
+            )
+
+    return None
 
 
 class ActionGateway:
@@ -475,6 +669,7 @@ class ActionGateway:
         snapshot_provider: Any | None = None,
         write_roots: Sequence[Path | str] | None = None,
         stop_sentinel_path: Path | str | None = None,
+        promotion_tracker: EscapeHatchPromotionTracker | None = None,
     ) -> None:
         self.lease_manager: LeaseManager = lease_manager if lease_manager is not None else LeaseManager()
         self.world_state: WorldStateStore = (
@@ -488,6 +683,11 @@ class ActionGateway:
         self.lease_resource_key: str = str(lease_resource_key)
         self.dry_run: bool = bool(dry_run)
         self.profile: ExecutionProfile | None = profile
+        self.promotion_tracker: EscapeHatchPromotionTracker = (
+            promotion_tracker
+            if promotion_tracker is not None
+            else EscapeHatchPromotionTracker()
+        )
         self._cancel_lock = threading.RLock()
         self._cancel_tokens: dict[str, threading.Event] = {}
         self._thread_xleases = threading.local()
@@ -502,7 +702,11 @@ class ActionGateway:
             from ..runtime.middleware import MiddlewareContext, build_middleware_pipeline
 
             self._mw_ctx_cls = MiddlewareContext
-            eff_roots = write_roots if write_roots is not None else self.policy_engine.config.allowed_write_roots
+            eff_roots = (
+                write_roots
+                if write_roots is not None
+                else self.policy_engine.config.allowed_write_roots
+            )
             self._pipeline = build_middleware_pipeline(
                 profile,
                 commit_points=commit_points,
@@ -510,6 +714,32 @@ class ActionGateway:
                 write_roots=eff_roots,
                 stop_sentinel_path=stop_sentinel_path,
             )
+
+    def _record_promotion_telemetry(
+        self,
+        intent: ActionIntent,
+        decision: GatewayDecision,
+    ) -> GatewayDecision:
+        is_cap_unavailable = (
+            decision.blocked_reason == "CAPABILITY_UNAVAILABLE"
+            or str(decision.detail.get("reason", "")).strip().upper() == "CAPABILITY_UNAVAILABLE"
+        )
+        if not is_cap_unavailable and not (
+            decision.ok and is_escape_hatch_capability(intent.capability)
+        ):
+            return decision
+        hint = self.promotion_tracker.record_intent(
+            capability=intent.capability,
+            target=intent.target,
+            arguments=intent.arguments,
+            blocked_reason=decision.blocked_reason,
+            detail=decision.detail,
+        )
+        if hint is not None:
+            hint_dict = hint.to_dict()
+            decision.skill_promotion_hint = hint_dict
+            decision.detail["skill_promotion_hint"] = hint_dict
+        return decision
 
     def register_commit_point(self, capability: str, spec: CommitPointSpec | None = None) -> None:
         """Register a domain commit point on the active middleware pipeline (if configured)."""
@@ -579,6 +809,7 @@ class ActionGateway:
         confirm_commit: bool = False,
     ) -> GatewayDecision:
         """Validate ``intent`` through all safety gates and execute ``executor`` if permitted."""
+        trace_id = intent.trace_id
         if self._pipeline is not None:
             eff_dry_run = bool(self.dry_run or intent.dry_run)
             ctx = self._mw_ctx_cls(
@@ -588,9 +819,9 @@ class ActionGateway:
                 world_revision=self.world_state.revision,
                 lease_epoch=self.lease_manager.epoch,
                 profile=self._pipeline.profile,
-                metadata={"confirm_commit": bool(confirm_commit)},
+                metadata={"confirm_commit": bool(confirm_commit), "trace_id": trace_id},
             )
-            return self._pipeline.execute(ctx, executor)
+            return self._record_promotion_telemetry(intent, self._pipeline.execute(ctx, executor))
 
         snap = self.world_state.snapshot()
         epoch = self.lease_manager.epoch
@@ -603,7 +834,7 @@ class ActionGateway:
             lease_epoch: int | None = None,
             world_revision: int | None = None,
         ) -> GatewayDecision:
-            return GatewayDecision(
+            dec = GatewayDecision(
                 ok=False,
                 executed=False,
                 dry_run=eff_dry_run,
@@ -613,19 +844,22 @@ class ActionGateway:
                 lease_epoch=epoch if lease_epoch is None else lease_epoch,
                 world_revision=snap.revision if world_revision is None else world_revision,
                 execution_mode="blocked",
+                trace_id=trace_id,
             )
+            return self._record_promotion_telemetry(intent, dec)
 
         # 1. CancelToken check
         if self._is_cancelled(intent):
             return _blocked("CANCELLED")
 
         # Gate 0: Code-enforced SecurityPolicyEngine check (always enforced, even under dry_run)
-        policy_decision = self.policy_engine.evaluate_intent(intent)
+        policy_decision = self.policy_engine.evaluate_intent(intent, world_state=snap)
         if not policy_decision.allowed:
             self.world_state.record_event(
                 "action_policy_blocked",
                 {
                     "action_id": intent.action_id,
+                    "trace_id": trace_id,
                     "source": intent.source,
                     "capability": intent.capability,
                     "reason": policy_decision.reason,
@@ -744,22 +978,11 @@ class ActionGateway:
             if intent.deadline_ns is not None and time.monotonic_ns() > intent.deadline_ns:
                 return _blocked("DEADLINE_EXCEEDED")
 
-            # 5. Active window staleness check
-            if (
-                intent.expected_hwnd is not None
-                and intent.expected_hwnd != 0
-                and snap.active_hwnd != 0
-                and intent.expected_hwnd != snap.active_hwnd
-            ):
-                return _blocked(
-                    "STALE_WINDOW",
-                    detail={
-                        "ok": False,
-                        "reason": "STALE_WINDOW",
-                        "expected_hwnd": intent.expected_hwnd,
-                        "active_hwnd": snap.active_hwnd,
-                    },
-                )
+            # 5. Active window staleness, identity, monotonic epoch & coordinate space check
+            win_err = validate_window_and_coord_freshness(intent, snap)
+            if win_err is not None:
+                win_reason, win_detail = win_err
+                return _blocked(win_reason, detail=win_detail)
 
             # 6. Revision staleness check
             if (
@@ -784,29 +1007,34 @@ class ActionGateway:
                     "action_dry_run",
                     {
                         "action_id": intent.action_id,
+                        "trace_id": trace_id,
                         "source": intent.source,
                         "capability": intent.capability,
                         "target": intent.target,
                     },
                 )
-                return GatewayDecision(
-                    ok=True,
-                    executed=False,
-                    dry_run=True,
-                    blocked_reason="",
-                    detail={
-                        "ok": True,
-                        "simulated": True,
-                        "dry_run": True,
-                        "execution_mode": "simulated",
-                        "capability": intent.capability,
-                        "target": intent.target,
-                        "arguments": dict(intent.arguments),
-                    },
-                    action_id=intent.action_id,
-                    lease_epoch=self.lease_manager.epoch,
-                    world_revision=rev,
-                    execution_mode="simulated",
+                return self._record_promotion_telemetry(
+                    intent,
+                    GatewayDecision(
+                        ok=True,
+                        executed=False,
+                        dry_run=True,
+                        blocked_reason="",
+                        detail={
+                            "ok": True,
+                            "simulated": True,
+                            "dry_run": True,
+                            "execution_mode": "simulated",
+                            "capability": intent.capability,
+                            "target": intent.target,
+                            "arguments": dict(intent.arguments),
+                        },
+                        action_id=intent.action_id,
+                        lease_epoch=self.lease_manager.epoch,
+                        world_revision=rev,
+                        execution_mode="simulated",
+                        trace_id=trace_id,
+                    ),
                 )
 
             # 8. Execute side-effect callback and record outcome
@@ -821,7 +1049,12 @@ class ActionGateway:
                 )
                 self.world_state.record_event(
                     "action_error",
-                    {"action_id": intent.action_id, "capability": intent.capability, "error": err_msg},
+                    {
+                        "action_id": intent.action_id,
+                        "trace_id": trace_id,
+                        "capability": intent.capability,
+                        "error": err_msg,
+                    },
                 )
                 return GatewayDecision(
                     ok=False,
@@ -833,6 +1066,7 @@ class ActionGateway:
                     lease_epoch=self.lease_manager.epoch,
                     world_revision=ws_err.revision,
                     execution_mode="executed",
+                    trace_id=trace_id,
                 )
 
             ok = bool(res.get("ok", True))
@@ -855,21 +1089,26 @@ class ActionGateway:
                 "action_executed",
                 {
                     "action_id": intent.action_id,
+                    "trace_id": trace_id,
                     "source": intent.source,
                     "capability": intent.capability,
                     "ok": ok,
                 },
             )
-            return GatewayDecision(
-                ok=ok,
-                executed=executed_flag,
-                dry_run=False,
-                blocked_reason="" if ok else str(res.get("reason", "ACTION_FAILED")),
-                detail=res,
-                action_id=intent.action_id,
-                lease_epoch=self.lease_manager.epoch,
-                world_revision=ws_after.revision,
-                execution_mode=exec_mode,
+            return self._record_promotion_telemetry(
+                intent,
+                GatewayDecision(
+                    ok=ok,
+                    executed=executed_flag,
+                    dry_run=False,
+                    blocked_reason="" if ok else str(res.get("reason", "ACTION_FAILED")),
+                    detail=res,
+                    action_id=intent.action_id,
+                    lease_epoch=self.lease_manager.epoch,
+                    world_revision=ws_after.revision,
+                    execution_mode=exec_mode,
+                    trace_id=trace_id,
+                ),
             )
         finally:
             if prev_held_snapshot is not None:
@@ -879,11 +1118,6 @@ class ActionGateway:
 
 
 __all__ = [
-    "ActionGateway",
-    "ActionIntent",
-    "ControlLease",
-    "GatewayDecision",
-    "LeaseManager",
     "PRIORITY_EMERGENCY_STOP",
     "PRIORITY_HUMAN",
     "PRIORITY_INTERACTIVE",
@@ -891,6 +1125,12 @@ __all__ = [
     "PRIORITY_MACRO",
     "PRIORITY_PLANNER",
     "PRIORITY_SAFETY",
+    "ActionGateway",
+    "ActionIntent",
+    "ControlLease",
+    "GatewayDecision",
+    "LeaseManager",
     "WorldState",
     "WorldStateStore",
+    "validate_window_and_coord_freshness",
 ]
